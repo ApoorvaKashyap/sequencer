@@ -75,7 +75,7 @@ sequencer
 - `s`: Reload DB and generate a proposed schedule in Reshuffle Preview
 - `r`: Reload tasks and schedule from SQLite
 - `g`: Sync with Google Calendar (when enabled)
-- `q`: Quit
+- `q`, `Ctrl+C`, `Ctrl+D`: Quit
 - **Week View**: `h`/`l` or `Left`/`Right` to move days, `t` to jump to today, `a` to add a task
 - **Tasks Queue**: `j`/`k` to select, `a` to add a task, `d` to mark complete, `x` or `Delete` to permanently delete (with confirmation)
 - **Settings**: `j`/`k` to select, `+`/`-` to adjust values or toggle strictness/type/import, `e` to edit a slot's name/days/times/context, `n` to add a slot, `x` to delete a slot, `w` to save `config.toml`

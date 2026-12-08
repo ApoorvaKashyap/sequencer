@@ -7,7 +7,7 @@ use crate::scheduler::{DiffKind, ScheduleDiff, ScheduleProposal, ScheduledSlot, 
 use crate::task::{sanitize_terminal_text, Task, TaskSource};
 use anyhow::Result;
 use crossterm::cursor::Show;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -346,7 +346,7 @@ async fn event_loop(
         if event::poll(poll_timeout)? {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    handle_key_event(app, key.code).await?;
+                    handle_key_event(app, key).await?;
                     app.dirty = true;
                 }
                 Event::Resize(_, _) => {
@@ -359,7 +359,19 @@ async fn event_loop(
     Ok(())
 }
 
-async fn handle_key_event(app: &mut AppState, code: KeyCode) -> Result<()> {
+async fn handle_key_event(app: &mut AppState, key: KeyEvent) -> Result<()> {
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        if matches!(
+            key.code,
+            KeyCode::Char('c') | KeyCode::Char('C') | KeyCode::Char('d') | KeyCode::Char('D')
+        ) {
+            app.should_quit = true;
+        }
+        return Ok(());
+    }
+
+    let code = key.code;
+
     // Modal input handling for adding a todo.txt task
     if app.input_mode == InputMode::AddingTask {
         match code {
@@ -1418,6 +1430,14 @@ mod tests {
     use super::*;
     use uuid::Uuid;
 
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
     #[tokio::test]
     async fn status_bar_reverts_to_default_after_two_seconds() {
         let dir = std::env::temp_dir().join(format!("seq_tui_{}", Uuid::new_v4()));
@@ -1466,7 +1486,7 @@ mod tests {
         assert_eq!(app.proposal.as_ref().unwrap().slots.len(), 2);
 
         app.selected_diff_idx = 0;
-        handle_key_event(&mut app, KeyCode::Char('d'))
+        handle_key_event(&mut app, press(KeyCode::Char('d')))
             .await
             .unwrap();
         assert_eq!(app.proposal_deferred_ids.len(), 1);
@@ -1479,7 +1499,7 @@ mod tests {
             .iter()
             .any(|d| d.kind == DiffKind::Deferred));
 
-        handle_key_event(&mut app, KeyCode::Char('u'))
+        handle_key_event(&mut app, press(KeyCode::Char('u')))
             .await
             .unwrap();
         assert!(app.proposal_deferred_ids.is_empty());
@@ -1517,23 +1537,31 @@ mod tests {
         app.active_tab = ActiveTab::Settings;
         app.settings_index = 4; // first slot row
 
-        handle_key_event(&mut app, KeyCode::Char('e'))
+        handle_key_event(&mut app, press(KeyCode::Char('e')))
             .await
             .unwrap();
         assert_eq!(app.input_mode, InputMode::EditingSlot);
 
         // Switch to time field (index 2), clear, type new range 10:00-18:00, and apply
-        handle_key_event(&mut app, KeyCode::Tab).await.unwrap();
-        handle_key_event(&mut app, KeyCode::Tab).await.unwrap();
+        handle_key_event(&mut app, press(KeyCode::Tab))
+            .await
+            .unwrap();
+        handle_key_event(&mut app, press(KeyCode::Tab))
+            .await
+            .unwrap();
         for _ in 0..11 {
-            handle_key_event(&mut app, KeyCode::Backspace)
+            handle_key_event(&mut app, press(KeyCode::Backspace))
                 .await
                 .unwrap();
         }
         for ch in "10:00-18:00".chars() {
-            handle_key_event(&mut app, KeyCode::Char(ch)).await.unwrap();
+            handle_key_event(&mut app, press(KeyCode::Char(ch)))
+                .await
+                .unwrap();
         }
-        handle_key_event(&mut app, KeyCode::Enter).await.unwrap();
+        handle_key_event(&mut app, press(KeyCode::Enter))
+            .await
+            .unwrap();
 
         assert_eq!(app.input_mode, InputMode::Normal);
         assert_eq!(app.config.time_slots[0].start, "10:00");
@@ -1562,14 +1590,14 @@ mod tests {
         app.task_list_state.select(Some(1));
 
         // Pressing 'x' opens confirmation dialog without deleting yet
-        handle_key_event(&mut app, KeyCode::Char('x'))
+        handle_key_event(&mut app, press(KeyCode::Char('x')))
             .await
             .unwrap();
         assert_eq!(app.input_mode, InputMode::ConfirmingDelete);
         assert_eq!(app.tasks.len(), 2);
 
         // Pressing 'n' cancels deletion
-        handle_key_event(&mut app, KeyCode::Char('n'))
+        handle_key_event(&mut app, press(KeyCode::Char('n')))
             .await
             .unwrap();
         assert_eq!(app.input_mode, InputMode::Normal);
@@ -1577,16 +1605,49 @@ mod tests {
         assert_eq!(app.tasks.len(), 2);
 
         // Pressing 'x' then 'y' deletes the task and opens reshuffle preview for remaining task
-        handle_key_event(&mut app, KeyCode::Char('x'))
+        handle_key_event(&mut app, press(KeyCode::Char('x')))
             .await
             .unwrap();
-        handle_key_event(&mut app, KeyCode::Char('y'))
+        handle_key_event(&mut app, press(KeyCode::Char('y')))
             .await
             .unwrap();
         assert_eq!(app.input_mode, InputMode::Normal);
         assert_eq!(app.tasks.len(), 1);
         assert_eq!(app.tasks[0].id, t1.id);
         assert_eq!(app.active_tab, ActiveTab::Preview);
+
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn respects_ctrl_c_and_ctrl_d_across_modes() {
+        let dir = std::env::temp_dir().join(format!("seq_tui_ctrl_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("tui.db");
+        let db = Database::connect(db_path.to_str().unwrap()).await.unwrap();
+
+        let t1 = Task::parse_todo_line("(A) Task one dur:1h", TaskSource::Tui).unwrap();
+        db.insert_task(&t1).await.unwrap();
+
+        let mut app = AppState::new(db, AppConfig::default(), "config.toml".to_string())
+            .await
+            .unwrap();
+
+        // Ctrl+C quits even when inside AddingTask modal without typing 'c'
+        app.input_mode = InputMode::AddingTask;
+        handle_key_event(&mut app, ctrl('c')).await.unwrap();
+        assert!(app.should_quit);
+        assert!(app.input_buffer.is_empty());
+
+        // Ctrl+D quits from Tasks tab without accidentally marking the task complete
+        app.should_quit = false;
+        app.input_mode = InputMode::Normal;
+        app.active_tab = ActiveTab::Tasks;
+        app.task_list_state.select(Some(0));
+        handle_key_event(&mut app, ctrl('d')).await.unwrap();
+        assert!(app.should_quit);
+        assert_eq!(app.db.list_open_tasks().await.unwrap().len(), 1);
 
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
