@@ -8,11 +8,11 @@ mod tui;
 
 use anyhow::Result;
 use calendar::{detect_gcal_conflicts, CalendarSyncState, GoogleCalendarClient};
-use chrono::Local;
 use clap::Parser;
 use cli::{Cli, Commands};
 use config::{resolve_config_path, AppConfig};
 use db::Database;
+use jiff::ZonedDateTime;
 use scheduler::{DiffKind, ScheduleProposal, Scheduler};
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -68,7 +68,7 @@ async fn main() -> Result<()> {
                 for slot in &slots {
                     let day = slot.start_time.date();
                     if current_day != Some(day) {
-                        println!("\n=== {} ===", day.format("%A, %Y-%m-%d"));
+                        println!("\n=== {} ===", day.strftime("%A, %Y-%m-%d"));
                         current_day = Some(day);
                     }
                     let title = task_map
@@ -78,8 +78,8 @@ async fn main() -> Result<()> {
                     let warn_tag = if slot.has_soft_warning { " [WARN]" } else { "" };
                     println!(
                         "  {} - {}  {}{}",
-                        slot.start_time.format("%H:%M"),
-                        slot.end_time.format("%H:%M"),
+                        slot.start_time.strftime("%H:%M"),
+                        slot.end_time.strftime("%H:%M"),
                         sanitize_terminal_text(title),
                         warn_tag
                     );
@@ -168,7 +168,7 @@ async fn run_cli_schedule(config: &AppConfig, db: &Database, auto_apply: bool) -
         &tasks,
         &existing,
         &sync_state.protected_blocks,
-        Local::now().naive_local(),
+        ZonedDateTime::now().datetime(),
     );
 
     print_proposal(&proposal);

@@ -1,15 +1,54 @@
 use crate::scheduler::ScheduledSlot;
 use crate::task::{Task, TaskSource, TimeWindow};
 use anyhow::{Context, Result};
-use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use sqlx::{FromRow, QueryBuilder, Sqlite, SqlitePool};
+use jiff::civil::{Date, DateTime, Time};
+use jiff::ZonedDateTime;
+use sqlx::migrate::{Migration, MigrationSource, MigrationType, Migrator};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow};
+use sqlx::{FromRow, QueryBuilder, Row, SqlSafeStr, Sqlite, SqlitePool};
+use std::borrow::Cow;
 use std::collections::HashSet;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::time::Duration as StdDuration;
 
+#[derive(Debug)]
+struct EmbeddedMigrations;
+
+impl MigrationSource<'static> for EmbeddedMigrations {
+    fn resolve(
+        self,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = std::result::Result<Vec<Migration>, sqlx::error::BoxDynError>>
+                + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(async move {
+            Ok(vec![
+                Migration::new(
+                    1,
+                    Cow::Borrowed("initial"),
+                    MigrationType::Simple,
+                    include_str!("../../migrations/001_initial.sql").into_sql_str(),
+                    false,
+                ),
+                Migration::new(
+                    2,
+                    Cow::Borrowed("raw todo index"),
+                    MigrationType::Simple,
+                    include_str!("../../migrations/002_raw_todo_index.sql").into_sql_str(),
+                    false,
+                ),
+            ])
+        })
+    }
+}
+
 /// Internal struct matching the SQLite `tasks` table row layout.
-#[derive(Debug, FromRow)]
+#[derive(Debug)]
 struct TaskRow {
     id: String,
     description: String,
@@ -29,25 +68,48 @@ struct TaskRow {
     raw_todo_line: String,
 }
 
+impl<'r> FromRow<'r, SqliteRow> for TaskRow {
+    fn from_row(row: &'r SqliteRow) -> std::result::Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            description: row.try_get("description")?,
+            priority: row.try_get("priority")?,
+            completed: row.try_get("completed")?,
+            created_date: row.try_get("created_date")?,
+            completed_date: row.try_get("completed_date")?,
+            due_date: row.try_get("due_date")?,
+            duration_minutes: row.try_get("duration_minutes")?,
+            is_splittable: row.try_get("is_splittable")?,
+            min_chunk_minutes: row.try_get("min_chunk_minutes")?,
+            preferred_window_start: row.try_get("preferred_window_start")?,
+            preferred_window_end: row.try_get("preferred_window_end")?,
+            projects: row.try_get("projects")?,
+            contexts: row.try_get("contexts")?,
+            source: row.try_get("source")?,
+            raw_todo_line: row.try_get("raw_todo_line")?,
+        })
+    }
+}
+
 impl TaskRow {
     fn into_task(self) -> Result<Task> {
         let priority = self.priority.and_then(|s| s.chars().next());
-        let created_date = NaiveDate::parse_from_str(&self.created_date, "%Y-%m-%d")?;
+        let created_date = Date::strptime("%Y-%m-%d", &self.created_date)?;
         let completed_date = self
             .completed_date
             .as_deref()
-            .map(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d"))
+            .map(|d| Date::strptime("%Y-%m-%d", d))
             .transpose()?;
         let due_date = self
             .due_date
             .as_deref()
-            .map(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d"))
+            .map(|d| Date::strptime("%Y-%m-%d", d))
             .transpose()?;
 
         let preferred_window = match (self.preferred_window_start, self.preferred_window_end) {
             (Some(s), Some(e)) => Some(TimeWindow {
-                start: NaiveTime::parse_from_str(&s, "%H:%M")?,
-                end: NaiveTime::parse_from_str(&e, "%H:%M")?,
+                start: Time::strptime("%H:%M", &s)?,
+                end: Time::strptime("%H:%M", &e)?,
             }),
             _ => None,
         };
@@ -94,7 +156,7 @@ impl TaskRow {
     }
 }
 
-#[derive(Debug, FromRow)]
+#[derive(Debug)]
 struct ScheduledSlotRow {
     id: String,
     task_id: String,
@@ -106,11 +168,26 @@ struct ScheduledSlotRow {
     warning_reason: Option<String>,
 }
 
+impl<'r> FromRow<'r, SqliteRow> for ScheduledSlotRow {
+    fn from_row(row: &'r SqliteRow) -> std::result::Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            task_id: row.try_get("task_id")?,
+            start_time: row.try_get("start_time")?,
+            end_time: row.try_get("end_time")?,
+            chunk_index: row.try_get("chunk_index")?,
+            gcal_event_id: row.try_get("gcal_event_id")?,
+            has_soft_warning: row.try_get("has_soft_warning")?,
+            warning_reason: row.try_get("warning_reason")?,
+        })
+    }
+}
+
 impl ScheduledSlotRow {
     fn into_slot(self) -> Result<ScheduledSlot> {
-        let start_time = NaiveDateTime::parse_from_str(&self.start_time, "%Y-%m-%dT%H:%M:%S")
+        let start_time = DateTime::strptime("%Y-%m-%dT%H:%M:%S", &self.start_time)
             .with_context(|| format!("Invalid start_time '{}'", self.start_time))?;
-        let end_time = NaiveDateTime::parse_from_str(&self.end_time, "%Y-%m-%dT%H:%M:%S")
+        let end_time = DateTime::strptime("%Y-%m-%dT%H:%M:%S", &self.end_time)
             .with_context(|| format!("Invalid end_time '{}'", self.end_time))?;
 
         let chunk_index = u32::try_from(self.chunk_index)
@@ -158,7 +235,10 @@ impl Database {
             .await
             .with_context(|| format!("Failed to connect to SQLite database at {}", db_path))?;
 
-        sqlx::migrate!("./migrations")
+        let migrator = Migrator::new(EmbeddedMigrations)
+            .await
+            .context("Failed to prepare embedded database migrations")?;
+        migrator
             .run(&pool)
             .await
             .context("Failed to run database migrations")?;
@@ -216,7 +296,7 @@ impl Database {
     }
 
     pub async fn mark_task_completed(&self, task_id: &str) -> Result<()> {
-        let today = Local::now().date_naive().format("%Y-%m-%d").to_string();
+        let today = ZonedDateTime::now().date().strftime("%Y-%m-%d").to_string();
         sqlx::query("UPDATE tasks SET completed = 1, completed_date = ? WHERE id = ?")
             .bind(today)
             .bind(task_id)
@@ -275,8 +355,8 @@ impl Database {
             qb.push_values(chunk, |mut b, slot| {
                 b.push_bind(&slot.id)
                     .push_bind(&slot.task_id)
-                    .push_bind(slot.start_time.format("%Y-%m-%dT%H:%M:%S").to_string())
-                    .push_bind(slot.end_time.format("%Y-%m-%dT%H:%M:%S").to_string())
+                    .push_bind(slot.start_time.strftime("%Y-%m-%dT%H:%M:%S").to_string())
+                    .push_bind(slot.end_time.strftime("%Y-%m-%dT%H:%M:%S").to_string())
                     .push_bind(slot.chunk_index as i64)
                     .push_bind(&slot.gcal_event_id)
                     .push_bind(slot.has_soft_warning as i64)
@@ -297,7 +377,7 @@ impl Database {
     /// Updates `start_time` and `end_time` for specific `scheduled_slots` (used when accepting GCal moves).
     pub async fn apply_gcal_slot_updates(
         &self,
-        updates: &[(String, NaiveDateTime, NaiveDateTime)],
+        updates: &[(String, DateTime, DateTime)],
     ) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
@@ -310,8 +390,8 @@ impl Database {
 
         for (slot_id, start_time, end_time) in updates {
             sqlx::query("UPDATE scheduled_slots SET start_time = ?, end_time = ? WHERE id = ?")
-                .bind(start_time.format("%Y-%m-%dT%H:%M:%S").to_string())
-                .bind(end_time.format("%Y-%m-%dT%H:%M:%S").to_string())
+                .bind(start_time.strftime("%Y-%m-%dT%H:%M:%S").to_string())
+                .bind(end_time.strftime("%Y-%m-%dT%H:%M:%S").to_string())
                 .bind(slot_id)
                 .execute(&mut *tx)
                 .await
@@ -330,17 +410,17 @@ where
     E: sqlx::Executor<'e, Database = Sqlite>,
 {
     let priority = task.priority.map(|c| c.to_string());
-    let created_date = task.created_date.format("%Y-%m-%d").to_string();
+    let created_date = task.created_date.strftime("%Y-%m-%d").to_string();
     let completed_date = task
         .completed_date
-        .map(|d| d.format("%Y-%m-%d").to_string());
-    let due_date = task.due_date.map(|d| d.format("%Y-%m-%d").to_string());
+        .map(|d| d.strftime("%Y-%m-%d").to_string());
+    let due_date = task.due_date.map(|d| d.strftime("%Y-%m-%d").to_string());
     let win_start = task
         .preferred_window
-        .map(|w| w.start.format("%H:%M").to_string());
+        .map(|w| w.start.strftime("%H:%M").to_string());
     let win_end = task
         .preferred_window
-        .map(|w| w.end.format("%H:%M").to_string());
+        .map(|w| w.end.strftime("%H:%M").to_string());
     let projects = task.projects.join(",");
     let contexts = task.contexts.join(",");
 
@@ -399,10 +479,8 @@ mod tests {
         let slot = ScheduledSlot {
             id: Uuid::new_v4().to_string(),
             task_id: "non-existent-task".to_string(),
-            start_time: NaiveDateTime::parse_from_str("2026-12-08T09:00:00", "%Y-%m-%dT%H:%M:%S")
-                .unwrap(),
-            end_time: NaiveDateTime::parse_from_str("2026-12-08T10:00:00", "%Y-%m-%dT%H:%M:%S")
-                .unwrap(),
+            start_time: DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T09:00:00").unwrap(),
+            end_time: DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T10:00:00").unwrap(),
             chunk_index: 0,
             gcal_event_id: None,
             has_soft_warning: false,
@@ -421,10 +499,8 @@ mod tests {
         let valid_slot = ScheduledSlot {
             id: Uuid::new_v4().to_string(),
             task_id: task.id.clone(),
-            start_time: NaiveDateTime::parse_from_str("2026-12-08T09:00:00", "%Y-%m-%dT%H:%M:%S")
-                .unwrap(),
-            end_time: NaiveDateTime::parse_from_str("2026-12-08T10:00:00", "%Y-%m-%dT%H:%M:%S")
-                .unwrap(),
+            start_time: DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T09:00:00").unwrap(),
+            end_time: DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T10:00:00").unwrap(),
             chunk_index: 0,
             gcal_event_id: None,
             has_soft_warning: false,
@@ -456,13 +532,8 @@ mod tests {
             .map(|idx| ScheduledSlot {
                 id: Uuid::new_v4().to_string(),
                 task_id: imp1.id.clone(),
-                start_time: NaiveDateTime::parse_from_str(
-                    "2026-12-08T09:00:00",
-                    "%Y-%m-%dT%H:%M:%S",
-                )
-                .unwrap(),
-                end_time: NaiveDateTime::parse_from_str("2026-12-08T09:30:00", "%Y-%m-%dT%H:%M:%S")
-                    .unwrap(),
+                start_time: DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T09:00:00").unwrap(),
+                end_time: DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T09:30:00").unwrap(),
                 chunk_index: idx,
                 gcal_event_id: None,
                 has_soft_warning: false,
@@ -479,10 +550,8 @@ mod tests {
             .into_iter()
             .next()
             .unwrap();
-        let new_start =
-            NaiveDateTime::parse_from_str("2026-12-09T11:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
-        let new_end =
-            NaiveDateTime::parse_from_str("2026-12-09T11:30:00", "%Y-%m-%dT%H:%M:%S").unwrap();
+        let new_start = DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-09T11:00:00").unwrap();
+        let new_end = DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-09T11:30:00").unwrap();
         db.apply_gcal_slot_updates(&[(first_slot.id.clone(), new_start, new_end)])
             .await
             .unwrap();

@@ -6,7 +6,7 @@ pkgdesc="An intelligent personal time management and task scheduling system"
 arch=('x86_64' 'aarch64')
 url="https://github.com/ApoorvaKashyap/sequencer"
 license=('MIT')
-depends=('gcc-libs')
+depends=('gcc-libs' 'sqlite')
 makedepends=('cargo')
 options=('!lto')
 

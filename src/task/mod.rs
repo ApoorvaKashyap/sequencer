@@ -1,4 +1,5 @@
-use chrono::{Local, NaiveDate, NaiveTime};
+use jiff::civil::{Date, Time};
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -35,8 +36,8 @@ pub enum ParseError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeWindow {
-    pub start: NaiveTime,
-    pub end: NaiveTime,
+    pub start: Time,
+    pub end: Time,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,9 +71,9 @@ pub struct Task {
     pub description: String,
     pub priority: Option<char>, // 'A'..'Z'
     pub completed: bool,
-    pub created_date: NaiveDate,
-    pub completed_date: Option<NaiveDate>,
-    pub due_date: Option<NaiveDate>,
+    pub created_date: Date,
+    pub completed_date: Option<Date>,
+    pub due_date: Option<Date>,
     pub duration_minutes: u32,
     pub is_splittable: bool,
     pub min_chunk_minutes: Option<u32>,
@@ -119,20 +120,20 @@ impl Task {
         }
 
         // 3. Optional dates (completed_date and/or created_date)
-        let today = Local::now().date_naive();
+        let today = ZonedDateTime::now().date();
         let mut completed_date = None;
         let mut created_date = today;
 
         if completed {
             if let Some(&tok) = tokens.peek() {
-                if let Ok(d) = NaiveDate::parse_from_str(tok, "%Y-%m-%d") {
+                if let Ok(d) = Date::strptime("%Y-%m-%d", tok) {
                     completed_date = Some(d);
                     tokens.next();
                 }
             }
         }
         if let Some(&tok) = tokens.peek() {
-            if let Ok(d) = NaiveDate::parse_from_str(tok, "%Y-%m-%d") {
+            if let Ok(d) = Date::strptime("%Y-%m-%d", tok) {
                 created_date = d;
                 tokens.next();
             }
@@ -162,7 +163,7 @@ impl Task {
             } else if let Some((key, val)) = token.split_once(':') {
                 match key {
                     "due" => {
-                        let d = NaiveDate::parse_from_str(val, "%Y-%m-%d")
+                        let d = Date::strptime("%Y-%m-%d", val)
                             .map_err(|_| ParseError::InvalidDate(val.to_string()))?;
                         due_date = Some(d);
                         continue;
@@ -224,9 +225,9 @@ impl Task {
             parts.push(format!("({})", p));
         }
         if let Some(cd) = self.completed_date {
-            parts.push(cd.format("%Y-%m-%d").to_string());
+            parts.push(cd.strftime("%Y-%m-%d").to_string());
         }
-        parts.push(self.created_date.format("%Y-%m-%d").to_string());
+        parts.push(self.created_date.strftime("%Y-%m-%d").to_string());
         parts.push(self.description.clone());
 
         for p in &self.projects {
@@ -236,7 +237,7 @@ impl Task {
             parts.push(format!("@{}", c));
         }
         if let Some(due) = self.due_date {
-            parts.push(format!("due:{}", due.format("%Y-%m-%d")));
+            parts.push(format!("due:{}", due.strftime("%Y-%m-%d")));
         }
         parts.push(format!("dur:{}m", self.duration_minutes));
         if !self.is_splittable {
@@ -248,8 +249,8 @@ impl Task {
         if let Some(win) = self.preferred_window {
             parts.push(format!(
                 "window:{}-{}",
-                win.start.format("%H:%M"),
-                win.end.format("%H:%M")
+                win.start.strftime("%H:%M"),
+                win.end.strftime("%H:%M")
             ));
         }
 
@@ -308,10 +309,10 @@ fn parse_window(s: &str) -> Result<TimeWindow, ParseError> {
     let (start_s, end_s) = s
         .split_once('-')
         .ok_or_else(|| ParseError::InvalidTimeWindow(s.to_string()))?;
-    let start = NaiveTime::parse_from_str(start_s, "%H:%M")
+    let start = Time::strptime("%H:%M", start_s)
         .map_err(|_| ParseError::InvalidTimeWindow(s.to_string()))?;
-    let end = NaiveTime::parse_from_str(end_s, "%H:%M")
-        .map_err(|_| ParseError::InvalidTimeWindow(s.to_string()))?;
+    let end =
+        Time::strptime("%H:%M", end_s).map_err(|_| ParseError::InvalidTimeWindow(s.to_string()))?;
     Ok(TimeWindow { start, end })
 }
 
@@ -329,17 +330,14 @@ mod tests {
         assert_eq!(task.description, "Write report");
         assert_eq!(task.projects, vec!["work"]);
         assert_eq!(task.contexts, vec!["office"]);
-        assert_eq!(
-            task.due_date,
-            Some(NaiveDate::from_ymd_opt(2026, 12, 31).unwrap())
-        );
+        assert_eq!(task.due_date, Some(jiff::civil::date(2026, 12, 31)));
         assert_eq!(task.duration_minutes, 150);
         assert!(task.is_splittable);
         assert_eq!(
             task.preferred_window,
             Some(TimeWindow {
-                start: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-                end: NaiveTime::from_hms_opt(17, 0, 0).unwrap(),
+                start: jiff::civil::time(9, 0, 0, 0),
+                end: jiff::civil::time(17, 0, 0, 0),
             })
         );
     }

@@ -6,13 +6,14 @@ use crate::db::Database;
 use crate::scheduler::{DiffKind, ScheduleDiff, ScheduleProposal, ScheduledSlot, Scheduler};
 use crate::task::{sanitize_terminal_text, Task, TaskSource};
 use anyhow::Result;
-use chrono::{Duration, Local, NaiveDate};
 use crossterm::cursor::Show;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
+use jiff::civil::Date;
+use jiff::{SignedDuration, ZonedDateTime};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -75,7 +76,7 @@ struct AppState {
     slot_editor: Option<SlotEditorState>,
 
     // View state
-    week_start_date: NaiveDate,
+    week_start_date: Date,
     selected_day_offset: usize,
     task_list_state: ListState,
     settings_index: usize,
@@ -109,7 +110,7 @@ impl AppState {
             proposal_deferred_ids: HashSet::new(),
             selected_diff_idx: 0,
             slot_editor: None,
-            week_start_date: Local::now().date_naive(),
+            week_start_date: ZonedDateTime::now().date(),
             selected_day_offset: 0,
             task_list_state: ListState::default(),
             settings_index: 0,
@@ -213,7 +214,7 @@ impl AppState {
             &active_tasks,
             &self.slots,
             &self.gcal_state.protected_blocks,
-            Local::now().naive_local(),
+            ZonedDateTime::now().datetime(),
         );
 
         for task in &self.tasks {
@@ -225,9 +226,9 @@ impl AppState {
                     .map(|s| {
                         format!(
                             "{} {}-{}",
-                            s.start_time.format("%a %m-%d"),
-                            s.start_time.format("%H:%M"),
-                            s.end_time.format("%H:%M")
+                            s.start_time.strftime("%a %m-%d"),
+                            s.start_time.strftime("%H:%M"),
+                            s.end_time.strftime("%H:%M")
                         )
                     })
                     .collect();
@@ -598,18 +599,22 @@ async fn handle_key_event(app: &mut AppState, code: KeyCode) -> Result<()> {
                 if app.selected_day_offset > 0 {
                     app.selected_day_offset -= 1;
                 } else {
-                    app.week_start_date -= Duration::days(1);
+                    app.week_start_date = app
+                        .week_start_date
+                        .saturating_sub(SignedDuration::from_hours(24));
                 }
             }
             KeyCode::Right | KeyCode::Char('l') => {
                 if app.selected_day_offset < 6 {
                     app.selected_day_offset += 1;
                 } else {
-                    app.week_start_date += Duration::days(1);
+                    app.week_start_date = app
+                        .week_start_date
+                        .saturating_add(SignedDuration::from_hours(24));
                 }
             }
             KeyCode::Char('t') => {
-                app.week_start_date = Local::now().date_naive();
+                app.week_start_date = ZonedDateTime::now().date();
                 app.selected_day_offset = 0;
                 app.set_status("Jumped back to today.");
             }
@@ -1000,16 +1005,16 @@ fn draw_ui(f: &mut Frame, app: &mut AppState) {
                 lines.push(Line::from(Span::styled(
                     format!(
                         "    Local: {} - {}",
-                        c.local_start.format("%a %m-%d %H:%M"),
-                        c.local_end.format("%H:%M")
+                        c.local_start.strftime("%a %m-%d %H:%M"),
+                        c.local_end.strftime("%H:%M")
                     ),
                     Style::default().fg(Color::DarkGray),
                 )));
                 lines.push(Line::from(Span::styled(
                     format!(
                         "    GCal : {} - {}",
-                        c.gcal_start.format("%a %m-%d %H:%M"),
-                        c.gcal_end.format("%H:%M")
+                        c.gcal_start.strftime("%a %m-%d %H:%M"),
+                        c.gcal_end.strftime("%H:%M")
                     ),
                     Style::default().fg(Color::Green),
                 )));
@@ -1073,9 +1078,11 @@ fn draw_week_view(f: &mut Frame, app: &AppState, area: Rect) {
         *chunk_counts.entry(s.task_id.as_str()).or_insert(0) += 1;
     }
 
-    let today = Local::now().date_naive();
+    let today = ZonedDateTime::now().date();
     for day_idx in 0..7 {
-        let day = app.week_start_date + Duration::days(day_idx as i64);
+        let day = app
+            .week_start_date
+            .saturating_add(SignedDuration::from_hours((day_idx as i64) * 24));
         let is_selected = day_idx == app.selected_day_offset;
         let is_today = day == today;
 
@@ -1091,8 +1098,8 @@ fn draw_week_view(f: &mut Frame, app: &AppState, area: Rect) {
             let time_line = Line::from(Span::styled(
                 format!(
                     "{}-{} [EXT]",
-                    ext.start_time.format("%H:%M"),
-                    ext.end_time.format("%H:%M")
+                    ext.start_time.strftime("%H:%M"),
+                    ext.end_time.strftime("%H:%M")
                 ),
                 Style::default()
                     .fg(Color::Magenta)
@@ -1133,8 +1140,8 @@ fn draw_week_view(f: &mut Frame, app: &AppState, area: Rect) {
             let time_line = Line::from(Span::styled(
                 format!(
                     "{}-{}{}",
-                    slot.start_time.format("%H:%M"),
-                    slot.end_time.format("%H:%M"),
+                    slot.start_time.strftime("%H:%M"),
+                    slot.end_time.strftime("%H:%M"),
                     if slot.has_soft_warning { " !" } else { "" }
                 ),
                 Style::default().fg(time_color).add_modifier(Modifier::BOLD),
@@ -1159,9 +1166,9 @@ fn draw_week_view(f: &mut Frame, app: &AppState, area: Rect) {
         }
 
         let header = if is_today {
-            format!(" {}* ", day.format("%a %m/%d"))
+            format!(" {}* ", day.strftime("%a %m/%d"))
         } else {
-            format!(" {} ", day.format("%a %m/%d"))
+            format!(" {} ", day.strftime("%a %m/%d"))
         };
 
         let border_style = if is_selected {

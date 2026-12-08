@@ -64,7 +64,7 @@ jobs:
       image: archlinux:base-devel
     steps:
       - name: Install build dependencies
-        run: pacman -Syu --noconfirm --needed git rust
+        run: pacman -Syu --noconfirm --needed git rust sqlite
       - uses: actions/checkout@v4
       - name: Build Arch package as non-root user
         run: |

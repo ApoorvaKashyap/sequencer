@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use chrono::{NaiveTime, Weekday};
+use jiff::civil::{Time, Weekday};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -72,15 +72,15 @@ pub struct TimeSlotConfig {
 }
 
 impl TimeSlotConfig {
-    /// Parses the `start` and `end` HH:MM strings into `NaiveTime`.
-    pub fn time_bounds(&self) -> Result<(NaiveTime, NaiveTime)> {
-        let start = NaiveTime::parse_from_str(&self.start, "%H:%M").with_context(|| {
+    /// Parses the `start` and `end` HH:MM strings into `Time`.
+    pub fn time_bounds(&self) -> Result<(Time, Time)> {
+        let start = Time::strptime("%H:%M", &self.start).with_context(|| {
             format!(
                 "Invalid start time '{}' in slot '{}'",
                 self.start, self.name
             )
         })?;
-        let end = NaiveTime::parse_from_str(&self.end, "%H:%M")
+        let end = Time::strptime("%H:%M", &self.end)
             .with_context(|| format!("Invalid end time '{}' in slot '{}'", self.end, self.name))?;
         Ok((start, end))
     }
@@ -98,7 +98,7 @@ impl TimeSlotConfig {
                 if current == end_day {
                     break;
                 }
-                current = current.succ();
+                current = current.next();
             }
             Ok(days)
         } else {
@@ -112,13 +112,13 @@ impl TimeSlotConfig {
 
 fn parse_weekday(s: &str) -> Result<Weekday> {
     match s.to_lowercase().as_str() {
-        "mon" | "monday" => Ok(Weekday::Mon),
-        "tue" | "tuesday" => Ok(Weekday::Tue),
-        "wed" | "wednesday" => Ok(Weekday::Wed),
-        "thu" | "thursday" => Ok(Weekday::Thu),
-        "fri" | "friday" => Ok(Weekday::Fri),
-        "sat" | "saturday" => Ok(Weekday::Sat),
-        "sun" | "sunday" => Ok(Weekday::Sun),
+        "mon" | "monday" => Ok(Weekday::Monday),
+        "tue" | "tuesday" => Ok(Weekday::Tuesday),
+        "wed" | "wednesday" => Ok(Weekday::Wednesday),
+        "thu" | "thursday" => Ok(Weekday::Thursday),
+        "fri" | "friday" => Ok(Weekday::Friday),
+        "sat" | "saturday" => Ok(Weekday::Saturday),
+        "sun" | "sunday" => Ok(Weekday::Sunday),
         _ => anyhow::bail!("Unknown weekday: '{}'", s),
     }
 }

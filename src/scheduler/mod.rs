@@ -1,6 +1,8 @@
 use crate::config::{AppConfig, SlotType, Strictness, TimeSlotConfig};
 use crate::task::Task;
-use chrono::{Datelike, Duration, Local, NaiveDateTime, NaiveTime, TimeZone, Timelike, Weekday};
+use jiff::civil::{DateTime, Time, Weekday};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -15,8 +17,8 @@ const HORIZON_DAYS: i64 = 14;
 pub struct ScheduledSlot {
     pub id: String,
     pub task_id: String,
-    pub start_time: NaiveDateTime,
-    pub end_time: NaiveDateTime,
+    pub start_time: DateTime,
+    pub end_time: DateTime,
     pub chunk_index: u32,
     pub gcal_event_id: Option<String>,
     pub has_soft_warning: bool,
@@ -27,8 +29,8 @@ pub struct ScheduledSlot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProtectedBlock {
     pub title: String,
-    pub start_time: NaiveDateTime,
-    pub end_time: NaiveDateTime,
+    pub start_time: DateTime,
+    pub end_time: DateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,8 +81,8 @@ enum CellState {
 struct CompiledTimeSlot<'a> {
     name: &'a str,
     weekday_mask: u8,
-    start: NaiveTime,
-    end: NaiveTime,
+    start: Time,
+    end: Time,
     slot_type: &'a SlotType,
     context_filter: Option<&'a str>,
     strictness: &'a Strictness,
@@ -111,7 +113,7 @@ impl<'a> CompiledTimeSlot<'a> {
     }
 
     #[inline]
-    fn matches(&self, t: NaiveTime, day_bit: u8, prev_day_bit: u8) -> bool {
+    fn matches(&self, t: Time, day_bit: u8, prev_day_bit: u8) -> bool {
         if self.start <= self.end {
             (self.weekday_mask & day_bit) != 0 && t >= self.start && t < self.end
         } else {
@@ -123,7 +125,7 @@ impl<'a> CompiledTimeSlot<'a> {
 
 #[derive(Clone, Copy)]
 struct GridCellMeta {
-    time: NaiveTime,
+    time: Time,
     day_bit: u8,
     prev_day_bit: u8,
     base_blocked: bool,
@@ -131,7 +133,7 @@ struct GridCellMeta {
 
 #[inline]
 fn weekday_bit(day: Weekday) -> u8 {
-    1u8 << day.num_days_from_monday()
+    1u8 << (day.to_monday_zero_offset() as u8)
 }
 
 #[inline]
@@ -159,7 +161,7 @@ impl<'a> Scheduler<'a> {
         tasks: &[Task],
         existing_slots: &[ScheduledSlot],
         protected_blocks: &[ProtectedBlock],
-        now: NaiveDateTime,
+        now: DateTime,
     ) -> ScheduleProposal {
         let open_tasks: Vec<&Task> = tasks.iter().filter(|t| !t.completed).collect();
         let task_by_id: HashMap<&str, &Task> =
@@ -179,14 +181,18 @@ impl<'a> Scheduler<'a> {
             );
         }
 
+        let local_tz = TimeZone::system();
         let grid_meta: Vec<GridCellMeta> = (0..total_steps)
             .map(|idx| {
-                let dt = grid_start + Duration::minutes((idx as i64) * STEP_MINUTES);
+                let dt = grid_start + SignedDuration::from_mins((idx as i64) * STEP_MINUTES);
                 let time = dt.time();
                 let day_bit = weekday_bit(dt.weekday());
                 let prev_day_bit = prev_weekday_bit(day_bit);
-                let mut base_blocked =
-                    protected_mask[idx] || Local.from_local_datetime(&dt).earliest().is_none();
+                let mut base_blocked = protected_mask[idx]
+                    || matches!(
+                        local_tz.to_ambiguous_timestamp(dt).offset(),
+                        AmbiguousOffset::Gap { .. }
+                    );
                 if !base_blocked {
                     for slot in &compiled_slots {
                         if *slot.slot_type == SlotType::Blocked
@@ -254,7 +260,7 @@ impl<'a> Scheduler<'a> {
                                     "Bumped effective priority to ({}) to try to meet deadline {}",
                                     new_prio,
                                     t.due_date
-                                        .map(|d| d.format("%Y-%m-%d").to_string())
+                                        .map(|d| d.strftime("%Y-%m-%d").to_string())
                                         .unwrap_or_default()
                                 ),
                             });
@@ -287,7 +293,7 @@ impl<'a> Scheduler<'a> {
         effective_priorities: &HashMap<String, char>,
         compiled_slots: &[CompiledTimeSlot<'_>],
         grid_meta: &[GridCellMeta],
-        grid_start: NaiveDateTime,
+        grid_start: DateTime,
     ) -> (Vec<ScheduledSlot>, Vec<ScheduleWarning>, Vec<String>) {
         let total_steps = grid_meta.len();
         // Sort: effective priority ASC ('A' first) -> due_date ASC -> created_date ASC
@@ -332,7 +338,8 @@ impl<'a> Scheduler<'a> {
             let paced_max_steps = match (task.is_splittable, task.due_date) {
                 (true, Some(due)) => {
                     let days_until_due =
-                        ((due - grid_start.date()).num_days().max(0) + 1).min(HORIZON_DAYS);
+                        ((grid_start.date().duration_until(due).as_hours() / 24).max(0) + 1)
+                            .min(HORIZON_DAYS);
                     if days_until_due > 1 {
                         ((total_needed_steps + days_until_due - 1) / days_until_due)
                             .max(min_chunk_steps)
@@ -449,9 +456,10 @@ impl<'a> Scheduler<'a> {
                 let end_with_buffer = (start_idx + len + buffer_steps as usize).min(total_steps);
                 occupied[start_idx..end_with_buffer].fill(true);
 
-                let start_time = grid_start + Duration::minutes((start_idx as i64) * STEP_MINUTES);
-                let end_time =
-                    grid_start + Duration::minutes(((start_idx + len) as i64) * STEP_MINUTES);
+                let start_time =
+                    grid_start + SignedDuration::from_mins((start_idx as i64) * STEP_MINUTES);
+                let end_time = grid_start
+                    + SignedDuration::from_mins(((start_idx + len) as i64) * STEP_MINUTES);
 
                 let soft_reason = if has_soft {
                     collect_soft_reasons(
@@ -470,8 +478,8 @@ impl<'a> Scheduler<'a> {
                         task_description: task.description.clone(),
                         message: format!(
                             "Soft constraint warning ({} - {}): {}",
-                            start_time.format("%a %H:%M"),
-                            end_time.format("%H:%M"),
+                            start_time.strftime("%a %H:%M"),
+                            end_time.strftime("%H:%M"),
                             reason
                         ),
                     });
@@ -503,9 +511,9 @@ impl<'a> Scheduler<'a> {
                     missed_deadline_ids.push(task.id.clone());
                 }
             } else if let Some(due) = task.due_date {
-                let deadline_dt = due.and_hms_opt(23, 59, 59).unwrap();
+                let deadline_dt = due.at(23, 59, 59, 0);
                 let last_end = task_chunks.last().map(|(s, l, _)| {
-                    grid_start + Duration::minutes(((*s + *l) as i64) * STEP_MINUTES)
+                    grid_start + SignedDuration::from_mins(((*s + *l) as i64) * STEP_MINUTES)
                 });
                 if let Some(end_dt) = last_end {
                     if end_dt > deadline_dt {
@@ -515,8 +523,8 @@ impl<'a> Scheduler<'a> {
                             task_description: task.description.clone(),
                             message: format!(
                                 "Scheduled end ({}) is past due date {}",
-                                end_dt.format("%Y-%m-%d %H:%M"),
-                                due.format("%Y-%m-%d")
+                                end_dt.strftime("%Y-%m-%d %H:%M"),
+                                due.strftime("%Y-%m-%d")
                             ),
                         });
                     }
@@ -707,8 +715,8 @@ fn collect_soft_reasons(
             if !in_window {
                 cell_reasons.push(format!(
                     "outside preferred window {}-{}",
-                    win.start.format("%H:%M"),
-                    win.end.format("%H:%M")
+                    win.start.strftime("%H:%M"),
+                    win.end.strftime("%H:%M")
                 ));
             }
         }
@@ -728,7 +736,7 @@ fn collect_soft_reasons(
     }
 }
 
-fn round_up_to_step(dt: NaiveDateTime, step_mins: i64) -> NaiveDateTime {
+fn round_up_to_step(dt: DateTime, step_mins: i64) -> DateTime {
     let total_mins = (dt.hour() as i64) * 60 + (dt.minute() as i64);
     let rem = total_mins % step_mins;
     let add_mins = if rem == 0 && dt.second() == 0 {
@@ -736,24 +744,21 @@ fn round_up_to_step(dt: NaiveDateTime, step_mins: i64) -> NaiveDateTime {
     } else {
         step_mins - rem
     };
-    let base = dt
-        .date()
-        .and_hms_opt(dt.hour(), dt.minute(), 0)
-        .unwrap_or(dt);
-    base + Duration::minutes(add_mins)
+    let base = dt.date().at(dt.hour(), dt.minute(), 0, 0);
+    base + SignedDuration::from_mins(add_mins)
 }
 
 fn mark_interval_occupied(
     occupied: &mut [bool],
-    grid_start: NaiveDateTime,
-    start: NaiveDateTime,
-    end: NaiveDateTime,
+    grid_start: DateTime,
+    start: DateTime,
+    end: DateTime,
 ) {
     if end <= grid_start {
         return;
     }
-    let start_offset = (start - grid_start).num_minutes().max(0);
-    let end_offset = (end - grid_start).num_minutes().max(0);
+    let start_offset = grid_start.duration_until(start).as_mins().max(0);
+    let end_offset = grid_start.duration_until(end).as_mins().max(0);
 
     let start_idx = (start_offset / STEP_MINUTES) as usize;
     let end_idx = ((end_offset + STEP_MINUTES - 1) / STEP_MINUTES) as usize;
@@ -771,7 +776,7 @@ fn compute_diffs(
     open_tasks: &[&Task],
     old_slots: &[ScheduledSlot],
     new_slots: &[ScheduledSlot],
-    now: NaiveDateTime,
+    now: DateTime,
 ) -> Vec<ScheduleDiff> {
     let mut old_by_task: HashMap<&str, Vec<&ScheduledSlot>> = HashMap::new();
     for s in old_slots {
@@ -873,9 +878,9 @@ fn format_slots_summary(slots: &[&ScheduledSlot]) -> String {
         .map(|s| {
             format!(
                 "{} {}-{}",
-                s.start_time.format("%a %m-%d"),
-                s.start_time.format("%H:%M"),
-                s.end_time.format("%H:%M")
+                s.start_time.strftime("%a %m-%d"),
+                s.start_time.strftime("%H:%M"),
+                s.end_time.strftime("%H:%M")
             )
         })
         .collect::<Vec<_>>()
@@ -886,7 +891,7 @@ fn format_slots_summary(slots: &[&ScheduledSlot]) -> String {
 mod tests {
     use super::*;
     use crate::task::TaskSource;
-    use chrono::{NaiveDate, NaiveTime};
+    use jiff::civil::{date, time};
 
     fn sample_config() -> AppConfig {
         let mut cfg = AppConfig::default();
@@ -912,10 +917,7 @@ mod tests {
         let low = Task::parse_todo_line("(C) Low priority task dur:1h", TaskSource::Cli).unwrap();
         let high = Task::parse_todo_line("(A) Urgent task dur:1h", TaskSource::Cli).unwrap();
 
-        let now = NaiveDate::from_ymd_opt(2026, 12, 7)
-            .unwrap()
-            .and_hms_opt(6, 0, 0)
-            .unwrap();
+        let now = date(2026, 12, 7).at(6, 0, 0, 0);
 
         let proposal = scheduler.propose_schedule(&[low.clone(), high.clone()], &[], &[], now);
 
@@ -927,18 +929,9 @@ mod tests {
             .unwrap();
         let low_slot = proposal.slots.iter().find(|s| s.task_id == low.id).unwrap();
 
-        assert_eq!(
-            high_slot.start_time.time(),
-            NaiveTime::from_hms_opt(7, 0, 0).unwrap()
-        );
-        assert_eq!(
-            high_slot.end_time.time(),
-            NaiveTime::from_hms_opt(8, 0, 0).unwrap()
-        );
-        assert_eq!(
-            low_slot.start_time.time(),
-            NaiveTime::from_hms_opt(8, 0, 0).unwrap()
-        );
+        assert_eq!(high_slot.start_time.time(), time(7, 0, 0, 0));
+        assert_eq!(high_slot.end_time.time(), time(8, 0, 0, 0));
+        assert_eq!(low_slot.start_time.time(), time(8, 0, 0, 0));
     }
 
     #[test]
@@ -948,41 +941,20 @@ mod tests {
 
         let task =
             Task::parse_todo_line("(A) Deep work dur:2h split:yes", TaskSource::Cli).unwrap();
-        let now = NaiveDate::from_ymd_opt(2026, 12, 7)
-            .unwrap()
-            .and_hms_opt(9, 0, 0)
-            .unwrap();
+        let now = date(2026, 12, 7).at(9, 0, 0, 0);
 
         let meeting = ProtectedBlock {
             title: "Team Standup".to_string(),
-            start_time: NaiveDate::from_ymd_opt(2026, 12, 7)
-                .unwrap()
-                .and_hms_opt(10, 0, 0)
-                .unwrap(),
-            end_time: NaiveDate::from_ymd_opt(2026, 12, 7)
-                .unwrap()
-                .and_hms_opt(11, 0, 0)
-                .unwrap(),
+            start_time: date(2026, 12, 7).at(10, 0, 0, 0),
+            end_time: date(2026, 12, 7).at(11, 0, 0, 0),
         };
 
         let proposal = scheduler.propose_schedule(&[task], &[], &[meeting], now);
         assert_eq!(proposal.slots.len(), 2);
-        assert_eq!(
-            proposal.slots[0].start_time.time(),
-            NaiveTime::from_hms_opt(9, 0, 0).unwrap()
-        );
-        assert_eq!(
-            proposal.slots[0].end_time.time(),
-            NaiveTime::from_hms_opt(10, 0, 0).unwrap()
-        );
-        assert_eq!(
-            proposal.slots[1].start_time.time(),
-            NaiveTime::from_hms_opt(11, 0, 0).unwrap()
-        );
-        assert_eq!(
-            proposal.slots[1].end_time.time(),
-            NaiveTime::from_hms_opt(12, 0, 0).unwrap()
-        );
+        assert_eq!(proposal.slots[0].start_time.time(), time(9, 0, 0, 0));
+        assert_eq!(proposal.slots[0].end_time.time(), time(10, 0, 0, 0));
+        assert_eq!(proposal.slots[1].start_time.time(), time(11, 0, 0, 0));
+        assert_eq!(proposal.slots[1].end_time.time(), time(12, 0, 0, 0));
     }
 
     #[test]
@@ -999,10 +971,7 @@ mod tests {
         });
         let scheduler = Scheduler::new(&cfg);
         let task = Task::parse_todo_line("(A) Errand @home dur:30m", TaskSource::Cli).unwrap();
-        let now = NaiveDate::from_ymd_opt(2026, 12, 7)
-            .unwrap()
-            .and_hms_opt(8, 0, 0)
-            .unwrap();
+        let now = date(2026, 12, 7).at(8, 0, 0, 0);
 
         let proposal = scheduler.propose_schedule(&[task], &[], &[], now);
         assert_eq!(proposal.slots.len(), 1);
@@ -1023,20 +992,14 @@ mod tests {
             TaskSource::Cli,
         )
         .unwrap();
-        let now = NaiveDate::from_ymd_opt(2026, 12, 7)
-            .unwrap()
-            .and_hms_opt(9, 0, 0)
-            .unwrap();
+        let now = date(2026, 12, 7).at(9, 0, 0, 0);
 
         let proposal = scheduler.propose_schedule(&[task], &[], &[], now);
         // 4 days inclusive (Dec 7..=Dec 10) -> max 1h/day across 4 days
         assert_eq!(proposal.slots.len(), 4);
         for (idx, slot) in proposal.slots.iter().enumerate() {
-            assert_eq!((slot.end_time - slot.start_time).num_minutes(), 60);
-            assert_eq!(
-                slot.start_time.date(),
-                NaiveDate::from_ymd_opt(2026, 12, 7 + idx as u32).unwrap()
-            );
+            assert_eq!(slot.start_time.duration_until(slot.end_time).as_mins(), 60);
+            assert_eq!(slot.start_time.date(), date(2026, 12, 7 + idx as i8));
         }
     }
 }

@@ -4,7 +4,9 @@ use crate::task::{sanitize_terminal_text, Task, TaskSource};
 use anyhow::{anyhow, Context, Result};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone, Utc};
+use jiff::civil::DateTime;
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{SignedDuration, Timestamp};
 use reqwest::header::RETRY_AFTER;
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -47,8 +49,8 @@ pub struct CalendarSyncState {
 pub struct OwnedGcalEvent {
     pub event_id: String,
     pub task_id: Option<String>,
-    pub start_time: NaiveDateTime,
-    pub end_time: NaiveDateTime,
+    pub start_time: DateTime,
+    pub end_time: DateTime,
 }
 
 /// Represents a slot whose time in Google Calendar differs from the local SQLite schedule.
@@ -56,10 +58,10 @@ pub struct OwnedGcalEvent {
 pub struct CalendarConflict {
     pub slot_id: String,
     pub task_description: String,
-    pub local_start: NaiveDateTime,
-    pub local_end: NaiveDateTime,
-    pub gcal_start: NaiveDateTime,
-    pub gcal_end: NaiveDateTime,
+    pub local_start: DateTime,
+    pub local_end: DateTime,
+    pub gcal_start: DateTime,
+    pub gcal_end: DateTime,
 }
 
 /// Detects Sequencer-owned events moved in Google Calendar relative to local `scheduled_slots`.
@@ -116,7 +118,7 @@ struct OAuthClientSecret {
 struct StoredToken {
     access_token: String,
     refresh_token: Option<String>,
-    expires_at_utc: DateTime<Utc>,
+    expires_at_utc: Timestamp,
 }
 
 #[derive(Debug, Deserialize)]
@@ -303,7 +305,7 @@ impl GoogleCalendarClient {
         let stored = StoredToken {
             access_token: token_res.access_token,
             refresh_token: token_res.refresh_token,
-            expires_at_utc: Utc::now() + Duration::seconds(token_res.expires_in - 60),
+            expires_at_utc: Timestamp::now() + SignedDuration::from_secs(token_res.expires_in - 60),
         };
 
         let serialized = serde_json::to_vec_pretty(&stored)?;
@@ -331,7 +333,7 @@ impl GoogleCalendarClient {
             }
         };
 
-        if Utc::now() < token.expires_at_utc {
+        if Timestamp::now() < token.expires_at_utc {
             return Ok(token.access_token);
         }
 
@@ -354,7 +356,8 @@ impl GoogleCalendarClient {
         .await?;
 
         token.access_token = refreshed.access_token;
-        token.expires_at_utc = Utc::now() + Duration::seconds(refreshed.expires_in - 60);
+        token.expires_at_utc =
+            Timestamp::now() + SignedDuration::from_secs(refreshed.expires_in - 60);
         if refreshed.refresh_token.is_some() {
             token.refresh_token = refreshed.refresh_token;
         }
@@ -388,9 +391,9 @@ impl GoogleCalendarClient {
                 .collect()
         };
 
-        let now_utc = Utc::now();
-        let time_min = now_utc.to_rfc3339();
-        let time_max = (now_utc + Duration::days(horizon_days)).to_rfc3339();
+        let now_utc = Timestamp::now();
+        let time_min = now_utc.to_string();
+        let time_max = (now_utc + SignedDuration::from_hours(horizon_days * 24)).to_string();
 
         let mut state = CalendarSyncState::default();
 
@@ -994,28 +997,38 @@ fn classify_event(
     });
 }
 
-fn parse_event_times(ev: &GcalEvent) -> Option<(NaiveDateTime, NaiveDateTime, i64)> {
+fn parse_event_times(ev: &GcalEvent) -> Option<(DateTime, DateTime, i64)> {
     let start_str = ev.start.as_ref()?.date_time.as_deref()?;
     let end_str = ev.end.as_ref()?.date_time.as_deref()?;
 
-    let start_parsed = DateTime::parse_from_rfc3339(start_str).ok()?;
-    let end_parsed = DateTime::parse_from_rfc3339(end_str).ok()?;
-    let elapsed_minutes = (end_parsed - start_parsed).num_minutes();
+    let start_ts: Timestamp = start_str.parse().ok()?;
+    let end_ts: Timestamp = end_str.parse().ok()?;
+    let elapsed_minutes = start_ts.duration_until(end_ts).as_mins();
 
-    let start_dt = start_parsed.with_timezone(&Local).naive_local();
-    let end_dt = end_parsed.with_timezone(&Local).naive_local();
+    let tz = TimeZone::system();
+    let start_dt = start_ts.to_zoned_datetime(tz.clone()).datetime();
+    let end_dt = end_ts.to_zoned_datetime(tz).datetime();
 
     Some((start_dt, end_dt, elapsed_minutes))
 }
 
-fn local_naive_to_rfc3339(dt: NaiveDateTime) -> String {
+fn local_naive_to_rfc3339(dt: DateTime) -> String {
+    let tz = TimeZone::system();
     for step in 0..=36 {
-        let candidate = dt + Duration::minutes(step * 5);
-        if let Some(local_dt) = Local.from_local_datetime(&candidate).earliest() {
-            return local_dt.to_rfc3339();
+        let candidate = dt + SignedDuration::from_mins(step * 5);
+        if !matches!(
+            tz.to_ambiguous_timestamp(candidate).offset(),
+            AmbiguousOffset::Gap { .. }
+        ) {
+            if let Ok(zdt) = tz.to_ambiguous_zoned_datetime(candidate).compatible() {
+                return zdt.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
+            }
         }
     }
-    Utc.from_utc_datetime(&dt).to_rfc3339()
+    tz.to_ambiguous_zoned_datetime(dt)
+        .compatible()
+        .map(|zdt| zdt.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string())
+        .unwrap_or_else(|_| Timestamp::now().to_string())
 }
 
 fn extract_task_id(desc: &str) -> Option<String> {
@@ -1217,7 +1230,7 @@ mod tests {
         let stored = StoredToken {
             access_token: "test-access".to_string(),
             refresh_token: None,
-            expires_at_utc: Utc::now() + Duration::hours(1),
+            expires_at_utc: Timestamp::now() + SignedDuration::from_hours(1),
         };
         write_file_atomic(&token_path, &serde_json::to_vec(&stored).unwrap(), true).unwrap();
 
@@ -1277,7 +1290,7 @@ mod tests {
         let stored = StoredToken {
             access_token: "test-access".to_string(),
             refresh_token: None,
-            expires_at_utc: Utc::now() + Duration::hours(1),
+            expires_at_utc: Timestamp::now() + SignedDuration::from_hours(1),
         };
         write_file_atomic(&token_path, &serde_json::to_vec(&stored).unwrap(), true).unwrap();
 
@@ -1288,14 +1301,10 @@ mod tests {
 
         let t1 = Task::parse_todo_line("(A) Keep me dur:1h", TaskSource::Cli).unwrap();
         let t2 = Task::parse_todo_line("(B) Create me dur:1h", TaskSource::Cli).unwrap();
-        let s1_start =
-            NaiveDateTime::parse_from_str("2026-12-08T09:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
-        let s1_end =
-            NaiveDateTime::parse_from_str("2026-12-08T10:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
-        let s2_start =
-            NaiveDateTime::parse_from_str("2026-12-08T10:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
-        let s2_end =
-            NaiveDateTime::parse_from_str("2026-12-08T11:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
+        let s1_start = DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T09:00:00").unwrap();
+        let s1_end = DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T10:00:00").unwrap();
+        let s2_start = DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T10:00:00").unwrap();
+        let s2_end = DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T11:00:00").unwrap();
 
         let mut existing_owned = HashMap::new();
         existing_owned.insert(
@@ -1393,14 +1402,10 @@ mod tests {
     #[test]
     fn detects_gcal_moved_owned_events() {
         let task = Task::parse_todo_line("(A) Write spec dur:1h", TaskSource::Cli).unwrap();
-        let local_start =
-            NaiveDateTime::parse_from_str("2026-12-08T09:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
-        let local_end =
-            NaiveDateTime::parse_from_str("2026-12-08T10:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
-        let gcal_start =
-            NaiveDateTime::parse_from_str("2026-12-08T14:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
-        let gcal_end =
-            NaiveDateTime::parse_from_str("2026-12-08T15:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
+        let local_start = DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T09:00:00").unwrap();
+        let local_end = DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T10:00:00").unwrap();
+        let gcal_start = DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T14:00:00").unwrap();
+        let gcal_end = DateTime::strptime("%Y-%m-%dT%H:%M:%S", "2026-12-08T15:00:00").unwrap();
 
         let slot = ScheduledSlot {
             id: "slot-1".to_string(),
