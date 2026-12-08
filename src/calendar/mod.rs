@@ -335,10 +335,9 @@ impl GoogleCalendarClient {
             return Ok(token.access_token);
         }
 
-        let refresh_token = token
-            .refresh_token
-            .clone()
-            .ok_or_else(|| anyhow!("Token expired and no refresh_token is stored. Re-run `sequencer auth`."))?;
+        let refresh_token = token.refresh_token.clone().ok_or_else(|| {
+            anyhow!("Token expired and no refresh_token is stored. Re-run `sequencer auth`.")
+        })?;
         let secret = self.load_client_secret()?;
 
         let refreshed = send_with_retry(false, || {
@@ -547,7 +546,14 @@ impl GoogleCalendarClient {
 
         if let Some(err) = first_err {
             for new_id in &newly_created_ids {
-                let _ = delete_gcal_event(&self.http, &self.api_base, &encoded_cal, new_id, &access_token).await;
+                let _ = delete_gcal_event(
+                    &self.http,
+                    &self.api_base,
+                    &encoded_cal,
+                    new_id,
+                    &access_token,
+                )
+                .await;
             }
             return Err(err).context("Failed to create scheduled event in Google Calendar");
         }
@@ -575,7 +581,8 @@ impl GoogleCalendarClient {
                 let access_token = access_token.clone();
                 set.spawn(async move {
                     let _permit = sem.acquire_owned().await?;
-                    delete_gcal_event(&http, &api_base, &encoded_cal, &event_id, &access_token).await
+                    delete_gcal_event(&http, &api_base, &encoded_cal, &event_id, &access_token)
+                        .await
                 });
             }
             while let Some(joined) = set.join_next().await {
@@ -678,7 +685,10 @@ async fn delete_gcal_event(
     access_token: &str,
 ) -> Result<()> {
     let encoded_event = encode_path_segment(event_id);
-    let del_url = format!("{}/calendars/{}/events/{}", api_base, encoded_cal, encoded_event);
+    let del_url = format!(
+        "{}/calendars/{}/events/{}",
+        api_base, encoded_cal, encoded_event
+    );
     let resp = send_with_retry(true, || http.delete(&del_url).bearer_auth(access_token))
         .await
         .with_context(|| format!("Failed to delete owned GCal event '{}'", event_id))?;
@@ -755,8 +765,10 @@ where
                     .and_then(|v| v.to_str().ok())
                     .and_then(|s| s.trim().parse::<u64>().ok())
                     .map(|secs| StdDuration::from_secs(secs.min(10)));
-                tokio::time::sleep(wait_secs.unwrap_or_else(|| StdDuration::from_millis(backoff_ms)))
-                    .await;
+                tokio::time::sleep(
+                    wait_secs.unwrap_or_else(|| StdDuration::from_millis(backoff_ms)),
+                )
+                .await;
             }
             Err(err) => {
                 if !idempotent || is_last {
@@ -798,7 +810,8 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 async fn receive_oauth_callback(listener: &TcpListener, expected_state: &str) -> Result<String> {
-    let deadline = tokio::time::Instant::now() + StdDuration::from_secs(OAUTH_CALLBACK_TIMEOUT_SECS);
+    let deadline =
+        tokio::time::Instant::now() + StdDuration::from_secs(OAUTH_CALLBACK_TIMEOUT_SECS);
 
     loop {
         let (mut socket, _) = tokio::time::timeout_at(deadline, listener.accept())
@@ -807,9 +820,8 @@ async fn receive_oauth_callback(listener: &TcpListener, expected_state: &str) ->
 
         let mut buf = Vec::with_capacity(2048);
         let mut chunk = [0u8; 1024];
-        let read_res = tokio::time::timeout(
-            StdDuration::from_secs(OAUTH_READ_TIMEOUT_SECS),
-            async {
+        let read_res =
+            tokio::time::timeout(StdDuration::from_secs(OAUTH_READ_TIMEOUT_SECS), async {
                 loop {
                     let n = socket.read(&mut chunk).await?;
                     if n == 0 {
@@ -824,9 +836,8 @@ async fn receive_oauth_callback(listener: &TcpListener, expected_state: &str) ->
                     }
                 }
                 Ok::<(), std::io::Error>(())
-            },
-        )
-        .await;
+            })
+            .await;
 
         if read_res.is_err() || matches!(read_res, Ok(Err(_))) {
             continue;
@@ -850,7 +861,8 @@ async fn receive_oauth_callback(listener: &TcpListener, expected_state: &str) ->
         };
 
         if parsed_cb.path() != "/" {
-            let not_found = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let not_found =
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             let _ = socket.write_all(not_found.as_bytes()).await;
             continue;
         }
@@ -869,29 +881,36 @@ async fn receive_oauth_callback(listener: &TcpListener, expected_state: &str) ->
         }
 
         if let Some(err) = oauth_error {
-            let body = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
+            let body =
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
                 <html><body><h2>Authorization denied or failed.</h2>\
                 <p>You can close this tab and return to your terminal.</p></body></html>";
             let _ = socket.write_all(body.as_bytes()).await;
-            anyhow::bail!("OAuth authorization failed: {}", sanitize_terminal_text(&err));
+            anyhow::bail!(
+                "OAuth authorization failed: {}",
+                sanitize_terminal_text(&err)
+            );
         }
 
         let Some(received_state) = state else {
-            let body = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
+            let body =
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
                 <html><body><h2>Missing OAuth state parameter.</h2></body></html>";
             let _ = socket.write_all(body.as_bytes()).await;
             anyhow::bail!("OAuth callback missing state parameter");
         };
 
         if !constant_time_eq(received_state.as_bytes(), expected_state.as_bytes()) {
-            let body = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
+            let body =
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
                 <html><body><h2>Invalid OAuth state parameter.</h2></body></html>";
             let _ = socket.write_all(body.as_bytes()).await;
             anyhow::bail!("OAuth state mismatch (possible CSRF attempt)");
         }
 
         let Some(auth_code) = code else {
-            let body = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
+            let body =
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
                 <html><body><h2>Authorization code missing from callback.</h2></body></html>";
             let _ = socket.write_all(body.as_bytes()).await;
             anyhow::bail!("Authorization code missing from OAuth callback");
@@ -920,12 +939,12 @@ fn classify_event(
     };
 
     let desc = ev.description.clone().unwrap_or_default();
-    let summary = ev.summary.clone().unwrap_or_else(|| "(No title)".to_string());
+    let summary = ev
+        .summary
+        .clone()
+        .unwrap_or_else(|| "(No title)".to_string());
 
-    let private_props = ev
-        .extended_properties
-        .as_ref()
-        .map(|ep| &ep.private);
+    let private_props = ev.extended_properties.as_ref().map(|ep| &ep.private);
     let is_owned_by_prop = is_target_calendar
         && private_props
             .and_then(|p| p.get("sequencer_owned"))
@@ -951,10 +970,7 @@ fn classify_event(
         return;
     }
 
-    if config.import_calendar_tasks
-        && is_target_calendar
-        && looks_like_todo_txt(&summary, &desc)
-    {
+    if config.import_calendar_tasks && is_target_calendar && looks_like_todo_txt(&summary, &desc) {
         let candidate_line = if looks_like_todo_txt_line(&desc) {
             desc.lines().next().unwrap_or(&summary).trim().to_string()
         } else {
@@ -1272,10 +1288,14 @@ mod tests {
 
         let t1 = Task::parse_todo_line("(A) Keep me dur:1h", TaskSource::Cli).unwrap();
         let t2 = Task::parse_todo_line("(B) Create me dur:1h", TaskSource::Cli).unwrap();
-        let s1_start = NaiveDateTime::parse_from_str("2026-12-08T09:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
-        let s1_end = NaiveDateTime::parse_from_str("2026-12-08T10:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
-        let s2_start = NaiveDateTime::parse_from_str("2026-12-08T10:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
-        let s2_end = NaiveDateTime::parse_from_str("2026-12-08T11:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
+        let s1_start =
+            NaiveDateTime::parse_from_str("2026-12-08T09:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
+        let s1_end =
+            NaiveDateTime::parse_from_str("2026-12-08T10:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
+        let s2_start =
+            NaiveDateTime::parse_from_str("2026-12-08T10:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
+        let s2_end =
+            NaiveDateTime::parse_from_str("2026-12-08T11:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
 
         let mut existing_owned = HashMap::new();
         existing_owned.insert(

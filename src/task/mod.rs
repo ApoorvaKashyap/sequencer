@@ -321,7 +321,8 @@ mod tests {
 
     #[test]
     fn parses_full_extended_todo_line() {
-        let line = "(A) Write report +work @office due:2026-12-31 dur:2h30m split:yes window:09:00-17:00";
+        let line =
+            "(A) Write report +work @office due:2026-12-31 dur:2h30m split:yes window:09:00-17:00";
         let task = Task::parse_todo_line(line, TaskSource::Cli).unwrap();
 
         assert_eq!(task.priority, Some('A'));

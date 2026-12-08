@@ -1,0 +1,99 @@
+name: Package
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deb:
+    name: Build Debian (.deb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Build .deb package
+        run: cargo deb --no-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sequencer-deb
+          path: target/debian/*.deb
+          if-no-files-found: error
+
+  rpm:
+    name: Build RPM (.rpm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-generate-rpm
+      - name: Build release binary
+        run: cargo build --release --locked && strip -s target/release/sequencer
+      - name: Build .rpm package
+        run: cargo generate-rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sequencer-rpm
+          path: target/generate-rpm/*.rpm
+          if-no-files-found: error
+
+  arch:
+    name: Build Arch Linux (.pkg.tar.zst)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm --needed git rust
+      - uses: actions/checkout@v4
+      - name: Build Arch package as non-root user
+        run: |
+          useradd -m builder
+          rm -rf /tmp/archbuild
+          cp -a "$PWD" /tmp/archbuild
+          chown -R builder:builder /tmp/archbuild
+          su builder -c "cd /tmp/archbuild/packaging/arch && makepkg -sf --noconfirm"
+          mkdir -p dist/arch
+          cp /tmp/archbuild/packaging/arch/*.pkg.tar.zst dist/arch/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sequencer-arch
+          path: dist/arch/*.pkg.tar.zst
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [deb, rpm, arch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

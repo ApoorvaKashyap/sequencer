@@ -2,7 +2,25 @@
 name = "sequencer"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "An intelligent personal time management and task scheduling system"
+
+[package.metadata.deb]
+maintainer = "Apoorva Kashyap"
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/sequencer", "usr/bin/", "755"],
+    ["README.md", "usr/share/doc/sequencer/README.md", "644"],
+    ["config.toml.example", "usr/share/doc/sequencer/config.toml.example", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/sequencer", dest = "/usr/bin/sequencer", mode = "755" },
+    { source = "README.md", dest = "/usr/share/doc/sequencer/README.md", mode = "644", doc = true },
+    { source = "config.toml.example", dest = "/usr/share/doc/sequencer/config.toml.example", mode = "644", doc = true },
+]
 
 [dependencies]
 # Async runtime

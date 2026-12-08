@@ -1,0 +1,30 @@
+# Maintainer: Apoorva Kashyap
+pkgname=sequencer
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="An intelligent personal time management and task scheduling system"
+arch=('x86_64' 'aarch64')
+url="https://github.com/ApoorvaKashyap/sequencer"
+license=('MIT')
+depends=('gcc-libs')
+makedepends=('cargo')
+options=('!lto')
+
+build() {
+  cd "${startdir}/../.."
+  export CARGO_TARGET_DIR=target
+  cargo build --release --locked
+}
+
+check() {
+  cd "${startdir}/../.."
+  export CARGO_TARGET_DIR=target
+  cargo test --locked
+}
+
+package() {
+  cd "${startdir}/../.."
+  install -Dm755 "target/release/${pkgname}" "${pkgdir}/usr/bin/${pkgname}"
+  install -Dm644 "README.md" "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 "config.toml.example" "${pkgdir}/usr/share/doc/${pkgname}/config.toml.example"
+}

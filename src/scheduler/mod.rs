@@ -162,7 +162,8 @@ impl<'a> Scheduler<'a> {
         now: NaiveDateTime,
     ) -> ScheduleProposal {
         let open_tasks: Vec<&Task> = tasks.iter().filter(|t| !t.completed).collect();
-        let task_by_id: HashMap<&str, &Task> = open_tasks.iter().map(|t| (t.id.as_str(), *t)).collect();
+        let task_by_id: HashMap<&str, &Task> =
+            open_tasks.iter().map(|t| (t.id.as_str(), *t)).collect();
         let grid_start = round_up_to_step(now, STEP_MINUTES);
         let total_steps = ((HORIZON_DAYS * 24 * 60) / STEP_MINUTES) as usize;
 
@@ -170,7 +171,12 @@ impl<'a> Scheduler<'a> {
         let compiled_slots = CompiledTimeSlot::compile_all(&self.config.time_slots);
         let mut protected_mask = vec![false; total_steps];
         for block in protected_blocks {
-            mark_interval_occupied(&mut protected_mask, grid_start, block.start_time, block.end_time);
+            mark_interval_occupied(
+                &mut protected_mask,
+                grid_start,
+                block.start_time,
+                block.end_time,
+            );
         }
 
         let grid_meta: Vec<GridCellMeta> = (0..total_steps)
@@ -179,8 +185,8 @@ impl<'a> Scheduler<'a> {
                 let time = dt.time();
                 let day_bit = weekday_bit(dt.weekday());
                 let prev_day_bit = prev_weekday_bit(day_bit);
-                let mut base_blocked = protected_mask[idx]
-                    || Local.from_local_datetime(&dt).earliest().is_none();
+                let mut base_blocked =
+                    protected_mask[idx] || Local.from_local_datetime(&dt).earliest().is_none();
                 if !base_blocked {
                     for slot in &compiled_slots {
                         if *slot.slot_type == SlotType::Blocked
@@ -325,8 +331,8 @@ impl<'a> Scheduler<'a> {
             // Calculate max chunk size based on remaining duration and days until deadline.
             let paced_max_steps = match (task.is_splittable, task.due_date) {
                 (true, Some(due)) => {
-                    let days_until_due = ((due - grid_start.date()).num_days().max(0) + 1)
-                        .min(HORIZON_DAYS);
+                    let days_until_due =
+                        ((due - grid_start.date()).num_days().max(0) + 1).min(HORIZON_DAYS);
                     if days_until_due > 1 {
                         ((total_needed_steps + days_until_due - 1) / days_until_due)
                             .max(min_chunk_steps)
@@ -498,9 +504,9 @@ impl<'a> Scheduler<'a> {
                 }
             } else if let Some(due) = task.due_date {
                 let deadline_dt = due.and_hms_opt(23, 59, 59).unwrap();
-                let last_end = task_chunks
-                    .last()
-                    .map(|(s, l, _)| grid_start + Duration::minutes(((*s + *l) as i64) * STEP_MINUTES));
+                let last_end = task_chunks.last().map(|(s, l, _)| {
+                    grid_start + Duration::minutes(((*s + *l) as i64) * STEP_MINUTES)
+                });
                 if let Some(end_dt) = last_end {
                     if end_dt > deadline_dt {
                         missed_deadline_ids.push(task.id.clone());
@@ -682,10 +688,8 @@ fn collect_soft_reasons(
                             .iter()
                             .any(|c| c.eq_ignore_ascii_case(required_ctx));
                         if !has_ctx {
-                            cell_reasons.push(format!(
-                                "slot '{}' prefers @{}",
-                                slot.name, required_ctx
-                            ));
+                            cell_reasons
+                                .push(format!("slot '{}' prefers @{}", slot.name, required_ctx));
                         }
                     }
                 }
@@ -810,8 +814,9 @@ fn compute_diffs(
                     kind: DiffKind::Deferred,
                     old_summary: Some(format_slots_summary(old_s)),
                     new_summary: None,
-                    reason: "Deferred: no available slot within horizon after higher-priority tasks"
-                        .to_string(),
+                    reason:
+                        "Deferred: no available slot within horizon after higher-priority tasks"
+                            .to_string(),
                 });
             }
             (Some(old_s), Some(new_s)) => {
@@ -915,12 +920,25 @@ mod tests {
         let proposal = scheduler.propose_schedule(&[low.clone(), high.clone()], &[], &[], now);
 
         assert_eq!(proposal.slots.len(), 2);
-        let high_slot = proposal.slots.iter().find(|s| s.task_id == high.id).unwrap();
+        let high_slot = proposal
+            .slots
+            .iter()
+            .find(|s| s.task_id == high.id)
+            .unwrap();
         let low_slot = proposal.slots.iter().find(|s| s.task_id == low.id).unwrap();
 
-        assert_eq!(high_slot.start_time.time(), NaiveTime::from_hms_opt(7, 0, 0).unwrap());
-        assert_eq!(high_slot.end_time.time(), NaiveTime::from_hms_opt(8, 0, 0).unwrap());
-        assert_eq!(low_slot.start_time.time(), NaiveTime::from_hms_opt(8, 0, 0).unwrap());
+        assert_eq!(
+            high_slot.start_time.time(),
+            NaiveTime::from_hms_opt(7, 0, 0).unwrap()
+        );
+        assert_eq!(
+            high_slot.end_time.time(),
+            NaiveTime::from_hms_opt(8, 0, 0).unwrap()
+        );
+        assert_eq!(
+            low_slot.start_time.time(),
+            NaiveTime::from_hms_opt(8, 0, 0).unwrap()
+        );
     }
 
     #[test]
@@ -928,7 +946,8 @@ mod tests {
         let cfg = sample_config();
         let scheduler = Scheduler::new(&cfg);
 
-        let task = Task::parse_todo_line("(A) Deep work dur:2h split:yes", TaskSource::Cli).unwrap();
+        let task =
+            Task::parse_todo_line("(A) Deep work dur:2h split:yes", TaskSource::Cli).unwrap();
         let now = NaiveDate::from_ymd_opt(2026, 12, 7)
             .unwrap()
             .and_hms_opt(9, 0, 0)
@@ -948,10 +967,22 @@ mod tests {
 
         let proposal = scheduler.propose_schedule(&[task], &[], &[meeting], now);
         assert_eq!(proposal.slots.len(), 2);
-        assert_eq!(proposal.slots[0].start_time.time(), NaiveTime::from_hms_opt(9, 0, 0).unwrap());
-        assert_eq!(proposal.slots[0].end_time.time(), NaiveTime::from_hms_opt(10, 0, 0).unwrap());
-        assert_eq!(proposal.slots[1].start_time.time(), NaiveTime::from_hms_opt(11, 0, 0).unwrap());
-        assert_eq!(proposal.slots[1].end_time.time(), NaiveTime::from_hms_opt(12, 0, 0).unwrap());
+        assert_eq!(
+            proposal.slots[0].start_time.time(),
+            NaiveTime::from_hms_opt(9, 0, 0).unwrap()
+        );
+        assert_eq!(
+            proposal.slots[0].end_time.time(),
+            NaiveTime::from_hms_opt(10, 0, 0).unwrap()
+        );
+        assert_eq!(
+            proposal.slots[1].start_time.time(),
+            NaiveTime::from_hms_opt(11, 0, 0).unwrap()
+        );
+        assert_eq!(
+            proposal.slots[1].end_time.time(),
+            NaiveTime::from_hms_opt(12, 0, 0).unwrap()
+        );
     }
 
     #[test]

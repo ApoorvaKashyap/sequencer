@@ -171,11 +171,8 @@ impl AppState {
                 let ext_count = state.protected_blocks.len();
                 self.gcal_state = state;
                 let _ = self.refresh_data().await;
-                let conflicts = detect_gcal_conflicts(
-                    &self.tasks,
-                    &self.slots,
-                    &self.gcal_state.owned_events,
-                );
+                let conflicts =
+                    detect_gcal_conflicts(&self.tasks, &self.slots, &self.gcal_state.owned_events);
                 if !conflicts.is_empty() {
                     let count = conflicts.len();
                     self.pending_conflicts = conflicts;
@@ -468,7 +465,10 @@ async fn handle_key_event(app: &mut AppState, code: KeyCode) -> Result<()> {
                                 context_filter: (!ctx.is_empty()).then_some(ctx),
                                 strictness: existing.strictness.clone(),
                             };
-                            match candidate.time_bounds().and_then(|_| candidate.active_weekdays()) {
+                            match candidate
+                                .time_bounds()
+                                .and_then(|_| candidate.active_weekdays())
+                            {
                                 Ok(_) => {
                                     let slot_name = candidate.name.clone();
                                     app.config.time_slots[editor.slot_idx] = candidate;
@@ -691,7 +691,10 @@ async fn handle_key_event(app: &mut AppState, code: KeyCode) -> Result<()> {
                         .saturating_add(5)
                         .min(24 * 60);
                 }
-                2 => app.config.general.auto_schedule_on_cli = !app.config.general.auto_schedule_on_cli,
+                2 => {
+                    app.config.general.auto_schedule_on_cli =
+                        !app.config.general.auto_schedule_on_cli
+                }
                 3 => {
                     app.config.google_calendar.import_calendar_tasks =
                         !app.config.google_calendar.import_calendar_tasks;
@@ -707,14 +710,21 @@ async fn handle_key_event(app: &mut AppState, code: KeyCode) -> Result<()> {
             },
             KeyCode::Char('-') | KeyCode::Left => match app.settings_index {
                 0 => {
-                    app.config.general.default_min_chunk_minutes =
-                        app.config.general.default_min_chunk_minutes.saturating_sub(5).max(5);
+                    app.config.general.default_min_chunk_minutes = app
+                        .config
+                        .general
+                        .default_min_chunk_minutes
+                        .saturating_sub(5)
+                        .max(5);
                 }
                 1 => {
                     app.config.general.default_buffer_minutes =
                         app.config.general.default_buffer_minutes.saturating_sub(5);
                 }
-                2 => app.config.general.auto_schedule_on_cli = !app.config.general.auto_schedule_on_cli,
+                2 => {
+                    app.config.general.auto_schedule_on_cli =
+                        !app.config.general.auto_schedule_on_cli
+                }
                 3 => {
                     app.config.google_calendar.import_calendar_tasks =
                         !app.config.google_calendar.import_calendar_tasks;
@@ -941,24 +951,30 @@ fn draw_ui(f: &mut Frame, app: &mut AppState) {
                 for (i, label) in labels.iter().enumerate() {
                     let active = i == editor.field_idx;
                     let style = if active {
-                        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(Color::White)
                     };
                     let cursor = if active { "_" } else { "" };
                     lines.push(Line::from(Span::styled(
-                        format!("{}{}: {}{}", if active { "> " } else { "  " }, label, editor.fields[i], cursor),
+                        format!(
+                            "{}{}: {}{}",
+                            if active { "> " } else { "  " },
+                            label,
+                            editor.fields[i],
+                            cursor
+                        ),
                         style,
                     )));
                 }
-                let widget = Paragraph::new(lines)
-                    .wrap(Wrap { trim: false })
-                    .block(
-                        Block::default()
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(Color::Cyan))
-                            .title(" Edit Time Slot "),
-                    );
+                let widget = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(Color::Cyan))
+                        .title(" Edit Time Slot "),
+                );
                 f.render_widget(widget, popup);
             }
         }
@@ -968,14 +984,18 @@ fn draw_ui(f: &mut Frame, app: &mut AppState) {
             let mut lines = vec![
                 Line::from(Span::styled(
                     "Sequencer-owned event(s) were moved in Google Calendar:",
-                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
                 )),
                 Line::from(""),
             ];
             for c in &app.pending_conflicts {
                 lines.push(Line::from(Span::styled(
                     format!("• {}", sanitize_terminal_text(&c.task_description)),
-                    Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
                 )));
                 lines.push(Line::from(Span::styled(
                     format!(
@@ -999,14 +1019,12 @@ fn draw_ui(f: &mut Frame, app: &mut AppState) {
                 "Press [g] to accept Google Calendar times, or [l]/[Esc] to keep local schedule.",
                 Style::default().fg(Color::Cyan),
             )));
-            let widget = Paragraph::new(lines)
-                .wrap(Wrap { trim: false })
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(Color::Yellow))
-                        .title(" Google Calendar Conflict Resolution "),
-                );
+            let widget = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(Color::Yellow))
+                    .title(" Google Calendar Conflict Resolution "),
+            );
             f.render_widget(widget, popup);
         }
         InputMode::ConfirmingDelete => {
@@ -1021,7 +1039,9 @@ fn draw_ui(f: &mut Frame, app: &mut AppState) {
                     Line::from(""),
                     Line::from(Span::styled(
                         format!("  {}", sanitize_terminal_text(desc)),
-                        Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
                     )),
                     Line::from(""),
                     Line::from(Span::styled(
@@ -1029,14 +1049,12 @@ fn draw_ui(f: &mut Frame, app: &mut AppState) {
                         Style::default().fg(Color::Cyan),
                     )),
                 ];
-                let widget = Paragraph::new(lines)
-                    .wrap(Wrap { trim: false })
-                    .block(
-                        Block::default()
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(Color::Red))
-                            .title(" Confirm Delete "),
-                    );
+                let widget = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(Color::Red))
+                        .title(" Confirm Delete "),
+                );
                 f.render_widget(widget, popup);
             }
         }
@@ -1119,12 +1137,15 @@ fn draw_week_view(f: &mut Frame, app: &AppState, area: Rect) {
                     slot.end_time.format("%H:%M"),
                     if slot.has_soft_warning { " !" } else { "" }
                 ),
-                Style::default()
-                    .fg(time_color)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(time_color).add_modifier(Modifier::BOLD),
             ));
             let title_line = Line::from(Span::styled(
-                format!("{}{}{}", prio_str, sanitize_terminal_text(title), chunk_suffix),
+                format!(
+                    "{}{}{}",
+                    prio_str,
+                    sanitize_terminal_text(title),
+                    chunk_suffix
+                ),
                 Style::default().fg(Color::White),
             ));
             day_items.push(ListItem::new(vec![time_line, title_line, Line::from("")]));
@@ -1245,16 +1266,21 @@ fn draw_settings_view(f: &mut Frame, app: &AppState, area: Rect) {
             } else {
                 Style::default().fg(Color::White)
             };
-            let prefix = if i == app.settings_index { ">> " } else { "   " };
-            ListItem::new(Line::from(Span::styled(format!("{}{}", prefix, text), style)))
+            let prefix = if i == app.settings_index {
+                ">> "
+            } else {
+                "   "
+            };
+            ListItem::new(Line::from(Span::styled(
+                format!("{}{}", prefix, text),
+                style,
+            )))
         })
         .collect();
 
-    let list = List::new(items).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(" Settings ([j]/[k] nav, [+]/[-] toggle, [e] edit slot, [n] new, [x] del, [w] save) "),
-    );
+    let list = List::new(items).block(Block::default().borders(Borders::ALL).title(
+        " Settings ([j]/[k] nav, [+]/[-] toggle, [e] edit slot, [n] new, [x] del, [w] save) ",
+    ));
     f.render_widget(list, area);
 }
 
@@ -1300,7 +1326,9 @@ fn draw_preview_view(f: &mut Frame, app: &AppState, area: Rect) {
                         Span::styled(
                             sanitize_terminal_text(&diff.task_description),
                             if is_selected {
-                                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+                                Style::default()
+                                    .fg(Color::Cyan)
+                                    .add_modifier(Modifier::BOLD)
                             } else {
                                 Style::default().add_modifier(Modifier::BOLD)
                             },
@@ -1431,7 +1459,9 @@ mod tests {
         assert_eq!(app.proposal.as_ref().unwrap().slots.len(), 2);
 
         app.selected_diff_idx = 0;
-        handle_key_event(&mut app, KeyCode::Char('d')).await.unwrap();
+        handle_key_event(&mut app, KeyCode::Char('d'))
+            .await
+            .unwrap();
         assert_eq!(app.proposal_deferred_ids.len(), 1);
         assert_eq!(app.proposal.as_ref().unwrap().slots.len(), 1);
         assert!(app
@@ -1442,7 +1472,9 @@ mod tests {
             .iter()
             .any(|d| d.kind == DiffKind::Deferred));
 
-        handle_key_event(&mut app, KeyCode::Char('u')).await.unwrap();
+        handle_key_event(&mut app, KeyCode::Char('u'))
+            .await
+            .unwrap();
         assert!(app.proposal_deferred_ids.is_empty());
         assert_eq!(app.proposal.as_ref().unwrap().slots.len(), 2);
 
@@ -1468,20 +1500,28 @@ mod tests {
             strictness: Strictness::Soft,
         });
 
-        let mut app = AppState::new(db, cfg, dir.join("config.toml").to_string_lossy().into_owned())
-            .await
-            .unwrap();
+        let mut app = AppState::new(
+            db,
+            cfg,
+            dir.join("config.toml").to_string_lossy().into_owned(),
+        )
+        .await
+        .unwrap();
         app.active_tab = ActiveTab::Settings;
         app.settings_index = 4; // first slot row
 
-        handle_key_event(&mut app, KeyCode::Char('e')).await.unwrap();
+        handle_key_event(&mut app, KeyCode::Char('e'))
+            .await
+            .unwrap();
         assert_eq!(app.input_mode, InputMode::EditingSlot);
 
         // Switch to time field (index 2), clear, type new range 10:00-18:00, and apply
         handle_key_event(&mut app, KeyCode::Tab).await.unwrap();
         handle_key_event(&mut app, KeyCode::Tab).await.unwrap();
         for _ in 0..11 {
-            handle_key_event(&mut app, KeyCode::Backspace).await.unwrap();
+            handle_key_event(&mut app, KeyCode::Backspace)
+                .await
+                .unwrap();
         }
         for ch in "10:00-18:00".chars() {
             handle_key_event(&mut app, KeyCode::Char(ch)).await.unwrap();
@@ -1515,19 +1555,27 @@ mod tests {
         app.task_list_state.select(Some(1));
 
         // Pressing 'x' opens confirmation dialog without deleting yet
-        handle_key_event(&mut app, KeyCode::Char('x')).await.unwrap();
+        handle_key_event(&mut app, KeyCode::Char('x'))
+            .await
+            .unwrap();
         assert_eq!(app.input_mode, InputMode::ConfirmingDelete);
         assert_eq!(app.tasks.len(), 2);
 
         // Pressing 'n' cancels deletion
-        handle_key_event(&mut app, KeyCode::Char('n')).await.unwrap();
+        handle_key_event(&mut app, KeyCode::Char('n'))
+            .await
+            .unwrap();
         assert_eq!(app.input_mode, InputMode::Normal);
         assert!(app.pending_delete.is_none());
         assert_eq!(app.tasks.len(), 2);
 
         // Pressing 'x' then 'y' deletes the task and opens reshuffle preview for remaining task
-        handle_key_event(&mut app, KeyCode::Char('x')).await.unwrap();
-        handle_key_event(&mut app, KeyCode::Char('y')).await.unwrap();
+        handle_key_event(&mut app, KeyCode::Char('x'))
+            .await
+            .unwrap();
+        handle_key_event(&mut app, KeyCode::Char('y'))
+            .await
+            .unwrap();
         assert_eq!(app.input_mode, InputMode::Normal);
         assert_eq!(app.tasks.len(), 1);
         assert_eq!(app.tasks[0].id, t1.id);

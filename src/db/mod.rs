@@ -64,13 +64,13 @@ impl TaskRow {
             self.contexts.split(',').map(String::from).collect()
         };
 
-        let duration_minutes = u32::try_from(self.duration_minutes)
-            .with_context(|| format!("Invalid duration_minutes '{}' in DB", self.duration_minutes))?;
+        let duration_minutes = u32::try_from(self.duration_minutes).with_context(|| {
+            format!("Invalid duration_minutes '{}' in DB", self.duration_minutes)
+        })?;
         let min_chunk_minutes = self
             .min_chunk_minutes
             .map(|v| {
-                u32::try_from(v)
-                    .with_context(|| format!("Invalid min_chunk_minutes '{}' in DB", v))
+                u32::try_from(v).with_context(|| format!("Invalid min_chunk_minutes '{}' in DB", v))
             })
             .transpose()?;
 
@@ -257,7 +257,11 @@ impl Database {
 
     /// Atomically replaces all stored scheduled slots with the newly approved schedule.
     pub async fn replace_scheduled_slots(&self, slots: &[ScheduledSlot]) -> Result<()> {
-        let mut tx = self.pool.begin().await.context("Failed to start transaction")?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("Failed to start transaction")?;
 
         sqlx::query("DELETE FROM scheduled_slots")
             .execute(&mut *tx)
@@ -284,7 +288,9 @@ impl Database {
                 .context("Failed to insert scheduled slots batch")?;
         }
 
-        tx.commit().await.context("Failed to commit schedule transaction")?;
+        tx.commit()
+            .await
+            .context("Failed to commit schedule transaction")?;
         Ok(())
     }
 
@@ -405,7 +411,8 @@ mod tests {
         assert!(db.replace_scheduled_slots(&[slot]).await.is_err());
 
         // End-to-end task -> schedule -> complete lifecycle
-        let task = Task::parse_todo_line("(A) Ship release +core @work dur:1h", TaskSource::Cli).unwrap();
+        let task =
+            Task::parse_todo_line("(A) Ship release +core @work dur:1h", TaskSource::Cli).unwrap();
         db.insert_task(&task).await.unwrap();
         let open = db.list_open_tasks().await.unwrap();
         assert_eq!(open.len(), 1);
@@ -454,11 +461,8 @@ mod tests {
                     "%Y-%m-%dT%H:%M:%S",
                 )
                 .unwrap(),
-                end_time: NaiveDateTime::parse_from_str(
-                    "2026-12-08T09:30:00",
-                    "%Y-%m-%dT%H:%M:%S",
-                )
-                .unwrap(),
+                end_time: NaiveDateTime::parse_from_str("2026-12-08T09:30:00", "%Y-%m-%dT%H:%M:%S")
+                    .unwrap(),
                 chunk_index: idx,
                 gcal_event_id: None,
                 has_soft_warning: false,
@@ -468,7 +472,13 @@ mod tests {
         db.replace_scheduled_slots(&many_slots).await.unwrap();
         assert_eq!(db.list_scheduled_slots().await.unwrap().len(), 105);
 
-        let first_slot = db.list_scheduled_slots().await.unwrap().into_iter().next().unwrap();
+        let first_slot = db
+            .list_scheduled_slots()
+            .await
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
         let new_start =
             NaiveDateTime::parse_from_str("2026-12-09T11:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
         let new_end =

@@ -30,7 +30,10 @@ async fn main() -> Result<()> {
         Commands::Add { task } => {
             let parsed = Task::parse_todo_line(&task, TaskSource::Cli)?;
             db.insert_task(&parsed).await?;
-            println!("Added task: {}", sanitize_terminal_text(&parsed.to_todo_line()));
+            println!(
+                "Added task: {}",
+                sanitize_terminal_text(&parsed.to_todo_line())
+            );
 
             if config.general.auto_schedule_on_cli {
                 run_cli_schedule(&config, &db, true).await?;
@@ -39,12 +42,14 @@ async fn main() -> Result<()> {
         Commands::List => {
             let tasks = db.list_open_tasks().await?;
             if tasks.is_empty() {
-                println!(
-                    "No open tasks found. Add one with: sequencer add \"(A) My task dur:1h\""
-                );
+                println!("No open tasks found. Add one with: sequencer add \"(A) My task dur:1h\"");
             } else {
                 for (idx, t) in tasks.iter().enumerate() {
-                    println!("{:>2}. {}", idx + 1, sanitize_terminal_text(&t.to_todo_line()));
+                    println!(
+                        "{:>2}. {}",
+                        idx + 1,
+                        sanitize_terminal_text(&t.to_todo_line())
+                    );
                 }
             }
         }
@@ -54,8 +59,7 @@ async fn main() -> Result<()> {
         Commands::Week => {
             let tasks = db.list_open_tasks().await?;
             let slots = db.list_scheduled_slots().await?;
-            let task_map: HashMap<&str, &Task> =
-                tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+            let task_map: HashMap<&str, &Task> = tasks.iter().map(|t| (t.id.as_str(), t)).collect();
 
             if slots.is_empty() {
                 println!("No tasks scheduled yet. Run `sequencer schedule` to generate a plan.");
@@ -85,7 +89,10 @@ async fn main() -> Result<()> {
         Commands::Done { index } => {
             let (target, remaining_after) = select_open_task(&db, index).await?;
             db.mark_task_completed(&target.id).await?;
-            println!("Marked completed: {}", sanitize_terminal_text(&target.description));
+            println!(
+                "Marked completed: {}",
+                sanitize_terminal_text(&target.description)
+            );
             if config.general.auto_schedule_on_cli && remaining_after {
                 run_cli_schedule(&config, &db, false).await?;
             }
@@ -238,7 +245,11 @@ fn print_proposal(proposal: &ScheduleProposal) {
                 DiffKind::ResizedOrSplit => "[/]",
                 DiffKind::Deferred => "[-]",
             };
-            println!("  {} {}", tag, sanitize_terminal_text(&diff.task_description));
+            println!(
+                "  {} {}",
+                tag,
+                sanitize_terminal_text(&diff.task_description)
+            );
             if let Some(ref old_s) = diff.old_summary {
                 println!("      Old: {}", sanitize_terminal_text(old_s));
             }

@@ -74,8 +74,12 @@ pub struct TimeSlotConfig {
 impl TimeSlotConfig {
     /// Parses the `start` and `end` HH:MM strings into `NaiveTime`.
     pub fn time_bounds(&self) -> Result<(NaiveTime, NaiveTime)> {
-        let start = NaiveTime::parse_from_str(&self.start, "%H:%M")
-            .with_context(|| format!("Invalid start time '{}' in slot '{}'", self.start, self.name))?;
+        let start = NaiveTime::parse_from_str(&self.start, "%H:%M").with_context(|| {
+            format!(
+                "Invalid start time '{}' in slot '{}'",
+                self.start, self.name
+            )
+        })?;
         let end = NaiveTime::parse_from_str(&self.end, "%H:%M")
             .with_context(|| format!("Invalid end time '{}' in slot '{}'", self.end, self.name))?;
         Ok((start, end))
@@ -186,8 +190,10 @@ impl AppConfig {
             .unwrap_or(true);
         if !is_cwd_relative {
             if let Some(cfg_dir) = config_path.parent() {
-                cfg.google_calendar.credentials_path =
-                    cfg_dir.join("credentials.json").to_string_lossy().into_owned();
+                cfg.google_calendar.credentials_path = cfg_dir
+                    .join("credentials.json")
+                    .to_string_lossy()
+                    .into_owned();
                 cfg.google_calendar.token_path =
                     cfg_dir.join("token.json").to_string_lossy().into_owned();
             }
@@ -239,8 +245,12 @@ impl AppConfig {
     pub fn save<P: AsRef<Path>>(&self, path: P) -> Result<()> {
         self.validate()?;
         let content = toml::to_string_pretty(self).context("Failed to serialize config")?;
-        write_file_atomic(path.as_ref(), content.as_bytes(), false)
-            .with_context(|| format!("Failed to write config file: {}", path_ref_display(path.as_ref())))?;
+        write_file_atomic(path.as_ref(), content.as_bytes(), false).with_context(|| {
+            format!(
+                "Failed to write config file: {}",
+                path_ref_display(path.as_ref())
+            )
+        })?;
         Ok(())
     }
 }
@@ -259,10 +269,7 @@ pub(crate) fn write_file_atomic(
         fs::create_dir_all(parent)?;
     }
 
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp_path = parent.join(format!(".{}.tmp.{}", file_name, Uuid::new_v4()));
 
     let write_res = (|| -> Result<()> {
@@ -347,5 +354,12 @@ mod tests {
             strictness: Strictness::Hard,
         });
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn loads_example_config_cleanly() {
+        let cfg = AppConfig::load("config.toml.example").unwrap();
+        assert!(!cfg.time_slots.is_empty());
+        assert!(!cfg.google_calendar.import_calendar_tasks);
     }
 }
