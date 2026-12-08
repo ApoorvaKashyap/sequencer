@@ -223,10 +223,25 @@ impl AppConfig {
         Ok(())
     }
 
-    /// Loads configuration from a TOML file, or returns defaults if the file doesn't exist.
-    pub fn load<P: AsRef<Path>>(path: P) -> Result<Self> {
+    /// Loads configuration from `path`, or creates a default `config.toml` there when
+    /// `create_if_missing` is `true` and the file does not exist yet.
+    pub fn load_or_create<P: AsRef<Path>>(path: P, create_if_missing: bool) -> Result<Self> {
         let path_ref = path.as_ref();
         if !path_ref.exists() {
+            if create_if_missing {
+                let rendered = render_default_config_toml(path_ref);
+                let cfg: AppConfig = toml::from_str(&rendered)
+                    .context("Failed to parse built-in config.toml.example template")?;
+                cfg.validate()?;
+                if let Err(err) = write_file_atomic(path_ref, rendered.as_bytes(), false) {
+                    eprintln!(
+                        "Warning: Could not create default config at '{}': {}",
+                        path_ref.display(),
+                        err
+                    );
+                }
+                return Ok(cfg);
+            }
             let cfg = Self::default_for_path(path_ref);
             cfg.validate()?;
             return Ok(cfg);
@@ -306,6 +321,32 @@ fn path_ref_display(p: &Path) -> std::path::Display<'_> {
     p.display()
 }
 
+fn render_default_config_toml(config_path: &Path) -> String {
+    let defaults = AppConfig::default_for_path(config_path);
+    let template = include_str!("../config.toml.example");
+    let db_val = toml::Value::String(defaults.general.database_path).to_string();
+    let cred_val = toml::Value::String(defaults.google_calendar.credentials_path).to_string();
+    let tok_val = toml::Value::String(defaults.google_calendar.token_path).to_string();
+
+    let mut out = String::with_capacity(template.len() + 128);
+    for line in template.lines() {
+        if line.starts_with("database_path = ") {
+            out.push_str("database_path = ");
+            out.push_str(&db_val);
+        } else if line.starts_with("credentials_path = ") {
+            out.push_str("credentials_path = ");
+            out.push_str(&cred_val);
+        } else if line.starts_with("token_path = ") {
+            out.push_str("token_path = ");
+            out.push_str(&tok_val);
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,8 +399,33 @@ mod tests {
 
     #[test]
     fn loads_example_config_cleanly() {
-        let cfg = AppConfig::load("config.toml.example").unwrap();
+        let cfg = AppConfig::load_or_create("config.toml.example", false).unwrap();
         assert!(!cfg.time_slots.is_empty());
         assert!(!cfg.google_calendar.import_calendar_tasks);
+    }
+
+    #[test]
+    fn load_or_create_writes_default_config_with_resolved_paths() {
+        let dir = std::env::temp_dir().join(format!("seq_cfg_{}", Uuid::new_v4()));
+        let cfg_path = dir.join("sequencer").join("config.toml");
+
+        let cfg = AppConfig::load_or_create(&cfg_path, true).unwrap();
+        assert!(cfg_path.exists());
+        assert_eq!(cfg.time_slots.len(), 3);
+        assert_eq!(
+            cfg.google_calendar.credentials_path,
+            dir.join("sequencer")
+                .join("credentials.json")
+                .to_string_lossy()
+        );
+
+        // Should not overwrite existing file on subsequent loads
+        let mut custom = cfg.clone();
+        custom.general.default_buffer_minutes = 15;
+        custom.save(&cfg_path).unwrap();
+        let reloaded = AppConfig::load_or_create(&cfg_path, true).unwrap();
+        assert_eq!(reloaded.general.default_buffer_minutes, 15);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

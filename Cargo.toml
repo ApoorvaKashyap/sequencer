@@ -9,6 +9,7 @@ description = "An intelligent personal time management and task scheduling syste
 maintainer = "Apoorva Kashyap"
 section = "utils"
 priority = "optional"
+maintainer-scripts = "packaging/debian"
 assets = [
     ["target/release/sequencer", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/sequencer/README.md", "644"],
@@ -21,6 +22,11 @@ assets = [
     { source = "README.md", dest = "/usr/share/doc/sequencer/README.md", mode = "644", doc = true },
     { source = "config.toml.example", dest = "/usr/share/doc/sequencer/config.toml.example", mode = "644", doc = true },
 ]
+post_install_script = """
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    su -s /bin/sh "$SUDO_USER" -c 'cd && /usr/bin/sequencer init-config >/dev/null' || true
+fi
+"""
 
 [dependencies]
 # Async runtime

@@ -1,0 +1,9 @@
+post_install() {
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    su -s /bin/sh "$SUDO_USER" -c 'cd && /usr/bin/sequencer init-config >/dev/null' || true
+  fi
+}
+
+post_upgrade() {
+  post_install
+}

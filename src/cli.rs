@@ -49,6 +49,8 @@ pub enum Commands {
     Auth,
     /// Pull protected events and todo.txt tasks from Google Calendar
     Sync,
+    /// Initialize default config.toml if it does not exist yet
+    InitConfig,
     /// Launch the interactive TUI (default when no subcommand is given)
     Tui,
 }

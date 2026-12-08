@@ -8,6 +8,7 @@ url="https://github.com/ApoorvaKashyap/sequencer"
 license=('MIT')
 depends=('gcc-libs' 'sqlite')
 makedepends=('cargo')
+install=sequencer.install
 options=('!lto')
 
 build() {

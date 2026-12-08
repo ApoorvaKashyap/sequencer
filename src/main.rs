@@ -23,7 +23,12 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let config_path = resolve_config_path(cli.config.as_deref());
     let config_path_str = config_path.to_string_lossy().into_owned();
-    let config = AppConfig::load(&config_path)?;
+    if matches!(cli.command, Some(Commands::InitConfig)) {
+        AppConfig::load_or_create(&config_path, true)?;
+        println!("Config ready at '{}'.", config_path_str);
+        return Ok(());
+    }
+    let config = AppConfig::load_or_create(&config_path, cli.config.is_none())?;
     let db = Database::connect(&config.general.database_path).await?;
 
     match cli.command.unwrap_or(Commands::Tui) {
@@ -137,6 +142,7 @@ async fn main() -> Result<()> {
                 );
             }
         }
+        Commands::InitConfig => unreachable!("handled prior to database initialization"),
         Commands::Tui => {
             tui::run_tui(db, config, config_path_str).await?;
         }

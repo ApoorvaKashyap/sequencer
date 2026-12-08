@@ -24,7 +24,7 @@ Download the `.deb`, `.rpm`, or Arch `.pkg.tar.zst` package from the GitHub Rele
   cd packaging/arch && makepkg -si
   ```
 
-Packages install the binary to `/usr/bin/sequencer` and documentation/sample config to `/usr/share/doc/sequencer/`.
+Packages install the binary to `/usr/bin/sequencer` and documentation/sample config to `/usr/share/doc/sequencer/`. When installed via `sudo` (`.deb`, `.rpm`, or Arch), the post-install hook also initializes `~/.config/sequencer/config.toml` if it does not already exist.
 
 ### From Source (Cargo)
 ```bash
@@ -33,18 +33,11 @@ cargo install --path .
 
 ## Post-Install Setup
 
-When invoked outside a directory containing `./config.toml`, `sequencer` automatically uses XDG paths:
+When invoked outside a directory containing `./config.toml`, `sequencer` automatically uses XDG paths and creates `~/.config/sequencer/config.toml` on first run if missing:
 - **Config:** `$XDG_CONFIG_HOME/sequencer/config.toml` (`~/.config/sequencer/config.toml`)
 - **Database:** `$XDG_DATA_HOME/sequencer/sequencer.db` (`~/.local/share/sequencer/sequencer.db`)
 
-You can run `sequencer` right away with no config file (offline defaults), then press `3` (Settings) and `w` (Save) in the TUI to generate `~/.config/sequencer/config.toml` with resolved paths.
-
-Alternatively, copy the example config manually:
-```bash
-mkdir -p ~/.config/sequencer ~/.local/share/sequencer
-cp /usr/share/doc/sequencer/config.toml.example ~/.config/sequencer/config.toml
-```
-> **Note:** If copying `config.toml.example` manually, update `database_path`, `credentials_path`, and `token_path` to full paths (for example `/home/YOUR_USER/.local/share/sequencer/sequencer.db`), as `~` is not shell-expanded inside TOML.
+Default `sleep`, `work`, and `gym` time slots are pre-populated automatically; edit `~/.config/sequencer/config.toml` or use the TUI Settings tab (`3`) to customize them.
 
 If running directly from the cloned repository, you can also keep a local config:
 ```bash
